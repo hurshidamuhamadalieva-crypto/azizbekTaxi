@@ -105,6 +105,11 @@ KEYWORDS = [
     'TOWГА 2КИШИ','ТОШКЕНТГА 2КИШИ',"ФАРҒОНАГА 2КИШИ",'РИШТОНГА 2КИШИ','2КИШИ БОР',
 
     'TOWГА 3КИШИ','ТОШКЕНТГА 3КИШИ',"ФАРҒОНАГА 3КИШИ",'РИШТОНГА 3КИШИ','3КИШИ БОР',
+    "moshina kere", "yetboradigan mashina bormi", "мошина кере", "moshina kere", "Assalomu alaykum shopir kk",
+    "акалар срочно тошкенга мошина кере тел кворилар!!!", "Farg‘onaga Toshkenttan moshina kk", "Farg‘onaga Toshkentdan moshina kerak",
+    "Toshkentdan Farg‘onaga mashina kerak", "Toshkentdan Fargonaga moshina kere", "Toshkentdan Farg‘onaga mashina kerek",
+    "Фарғонага Тошкенттан мошина кк", "Фарғонага Тошкентдан мошина керак", "Тошкентдан Фарғонага машина керак", "Тошкентдан Фаргонага мошина кере",
+    "Тошкентдан Фарғонага машина керек",
 
     'TOWГА 4КИШИ','ТОШКЕНТГА 4КИШИ',"ФАРҒОНАГА 4КИШИ",'РИШТОНГА 4КИШИ','4КИШИ БОР',
     "Farg'ona pochta bor", 'pochta bor', 'Rishtoni Uyratiga bita odam bor', "bita odam bor", 'toshkendan margilonga qanchekan', "Chimyondan toshkentga 1 ta odam bor"
@@ -151,16 +156,16 @@ async def handler(event):
         username = getattr(sender, 'username', None)
         sender_id = getattr(sender, 'id', None)
 
-        # --- User ID ---
-        id_display = str(sender_id) if sender_id else "БЕРКИТИЛГАН"
-
         # --- Profil: username bo'lsa to'g'ridan-to'g'ri profilni ochish ---
         if username:
             profile_link = f"<a href='https://t.me/{username}?profile'>Клиент личкаси</a>"
+            name_link = f"<a href='https://t.me/{username}?profile'>{full_name}</a>"
         elif sender_id and isinstance(sender, types.User):
             profile_link = f"<a href='tg://user?id={sender_id}'>Клиент личкаси</a>"
+            name_link = f"<a href='tg://user?id={sender_id}'>{full_name}</a>"
         else:
             profile_link = "Клиент личкаси: ЁПИҚ"
+            name_link = full_name
 
         # --- КЛИЕНТГА ЁЗИШ (chatga o'tish): avval username, bo'lmasa ID, bo'lmasa yopiq ---
         if username:
@@ -171,8 +176,7 @@ async def handler(event):
             write_link = "Клиентга ёзиш: ЁПИҚ"
 
         message_text = (
-            f"👤 <b>{full_name}</b>\n"
-            f"🆔 User ID: <code>{id_display}</code>\n\n"
+            f"👤 <b>{name_link}</b>\n\n"
             f"{html.escape(text)}\n\n"
             f"👤 {profile_link}\n"
             f"✍️ {write_link}"
@@ -199,8 +203,13 @@ async def handler(event):
                     length=entity.length,
                     user_id=input_user,
                 )
-                if isinstance(entity, types.MessageEntityMentionName)
-                and entity.user_id == sender_id else entity
+                if (
+                    isinstance(entity, types.MessageEntityMentionName)
+                    and entity.user_id == sender_id
+                ) or (
+                    isinstance(entity, types.MessageEntityTextUrl)
+                    and entity.url == f"tg://user?id={sender_id}"
+                ) else entity
                 for entity in entities
             ]
 
