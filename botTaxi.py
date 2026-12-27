@@ -6,7 +6,6 @@ import warnings
 from collections import Counter, OrderedDict, deque
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
-from functools import lru_cache
 from html import escape
 from telethon import TelegramClient, errors, events, utils
 from telethon.extensions import html as telegram_html
@@ -770,12 +769,9 @@ def shorten(text, max_units):
 
 # Yo'nalish faqat matndan, tarmoq so'rovisiz aniqlanadi.
 ROUTE_PLACES = {
-    'Toshkent': ('toshkent', 'tashkent', 'toshken', 'toshket', 'tosh', 'tow', 'тошкент', 'ташкент', 'тошкен', 'тошкет', 'тўшкент', 'тош'),
+    'Toshkent': ('toshkent', 'tashkent', 'toshken', 'toshket', 'tosh', 'tow', 'тошкент', 'ташкент', 'тош'),
     'Yunusobod': ('yunusobod', 'yunsobod', 'yunusobot', 'yunsobot', 'yunusabad',
                   'юнусобод', 'юнсобод', 'юнусобот', 'юнсобот', 'юнусабад'),
-    'Quva': ('quva', 'қува'),
-    'Oltiariq': ('oltiariq', 'олтиариқ'),
-    'Bo‘ka': ("bo'ka", 'buka', 'бўка', 'бука'),
     'Rishton': ('rishton', 'rishoton', 'риштон', 'риштан'),
     'Qo‘qon': ("qo'qon", 'qoqon', 'qoqan', 'қўқон', 'қоқон', 'коканд'),
     'Farg‘ona': ("farg'ona", 'fargona', 'фарғона', 'фаргона', 'фергана'),
@@ -806,7 +802,7 @@ ROUTE_PLACES = {
 ROUTE_ALIASES = {alias: name for name, aliases in ROUTE_PLACES.items() for alias in aliases}
 ROUTE_PLACE_RE = re.compile(
     r'(?<!\w)(?P<place>' + '|'.join(re.escape(alias) for alias in sorted(ROUTE_ALIASES, key=len, reverse=True))
-    + r')(?:\s*(?P<suffix>dan|ga|ka|qa|дан|тан|га|ка|қа))?(?!\w)'
+    + r')(?:\s*(?P<suffix>dan|ga|ka|дан|тан|га|ка))?(?!\w)'
 )
 ROUTE_SEPARATOR_RE = re.compile(r'[\s→➡➜➔↔\-–—>»/,|:]*')
 
@@ -819,7 +815,7 @@ def extract_route(text):
         name = ROUTE_ALIASES[match['place']]
         if match['suffix'] in ('dan', 'дан', 'тан') and source is None:
             source = name
-        elif match['suffix'] in ('ga', 'ka', 'qa', 'га', 'ка', 'қа') and destination is None:
+        elif match['suffix'] in ('ga', 'ka', 'га', 'ка') and destination is None:
             destination = name
     if source and destination and source != destination:
         return f'{source} → {destination}'
@@ -835,234 +831,6 @@ def extract_route(text):
     if source and not destination:
         return f'{source} → …'
     return None
-
-
-# =================== E'LON MAZMUNI ===================
-# Ikkala yozuvga bir xil qoidalar qo'llanadi. Asl matn e'londa saqlanadi.
-INTENT_TRANSLATION = str.maketrans({
-    'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e', 'ё': 'yo',
-    'ж': 'j', 'з': 'z', 'и': 'i', 'й': 'y', 'к': 'k', 'л': 'l', 'м': 'm',
-    'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u',
-    'ф': 'f', 'х': 'x', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'э': 'e',
-    'ю': 'yu', 'я': 'ya', 'ў': 'o', 'қ': 'q', 'ғ': 'g', 'ҳ': 'h',
-    'ъ': None, 'ь': None, 'ı': 'i', 'ſ': 's',
-    **dict.fromkeys("'‘’ʻʼ´ʹ`\u0301\u0307\u200b\u200d\ufe0f\u20e3"),
-})
-
-
-SEPARATORS_RE = re.compile(r"[^a-z0-9?]+")
-PUNCTUATION_RE = re.compile(r"[^a-z0-9 ]")
-
-
-def intent_text(text):
-    """Xabar va kalit iboralarni bir xil yozuvga keltiradi."""
-    lowered = text.lower()
-    if lowered.isascii():
-        lowered = lowered.replace("'", "").replace("\x60", "")
-    else:
-        lowered = lowered.translate(INTENT_TRANSLATION)
-    if PUNCTUATION_RE.search(lowered):
-        return SEPARATORS_RE.sub(" ", lowered.replace("?", " ? ")).strip()
-    return ' '.join(lowered.split()) if '  ' in lowered else lowered.strip()
-
-
-# Bu fe'llar faqat manzil yoki yo'lovchi bilan birga so'rovni bildiradi.
-TRAVEL_WORDS = {'ketadi', 'ketvotti', 'ketvotdi', 'ketishadi', 'ketyapt'}
-REQUEST_KEYWORDS_RE = re.compile(' ' + compile_keyword_pattern(
-    word for word in map(intent_text, KEYWORDS) if word and word not in TRAVEL_WORDS
-).pattern)
-INTENT_PLACE_RE = re.compile(
-    r" (?:(?:" + "|".join(re.escape(intent_text(place)) for place in ROUTE_ALIASES)
-    + r")(?: *[gkq]a| *[dt]an)?|(?:(?:shu|osha|bu|u) (?:y?er|yr|joy|tomon|yoq|manzil)|sh[eu]t)(?:[gkq]a|dan|da))\b"
-)
-COUNT = r"(?:[1-9]|bir|bi[rt]?ta|ikki|uch|tort|besh|olti|y?etti|sakkiz|toqqiz) *(?:(?:ta|nafar) *)?"
-PERSON = r"(?:odam|kishi|kiwi|y[ou]lovchi|passajir|mijoz|ayol(?: *kishi)?|erkak|qiz(?: bola)?|bola)"
-CAR = r"(?:m[ao]sh[iy]?na|taxi|taksi)"
-NEED = r"(?:kerak?|ker[ei]k?|kerk|kk|zarur)"
-GROUP = rf"{COUNT}(?:ki(?:shi|chi|wi|s)(?:man|miz)|odammiz|y[ou]lovchimiz|miz)"
-TAKING = r"(?:ol(?:vol)?a(?:man|mn|miza?|mz)|olinadi|olyapman|olayapman)"
-
-
-def request_actions(keywords, subject):
-    """Ro'yxatdagi bir xil turdagi iboralardan so'rov shakllarini ajratadi."""
-    pattern = re.compile(rf"(?:{subject}) (.+)")
-    actions = set()
-    for keyword in keywords:
-        match = pattern.fullmatch(intent_text(keyword))
-        if match:
-            actions.add(match[1])
-    return compile_keyword_pattern(sorted(actions)).pattern if actions else r"(?!)"
-
-
-# Masalan, "1 kishi chiqmoqchi"dan "5 nafar yo'lovchi chiqmoqchi"ni,
-# "pochta olib kelasizmi"dan "posilka olib kelasizmi"ni ham taniymiz.
-RIDER_ACTION = request_actions(KEYWORDS_ODAM_BOR, COUNT + PERSON)
-CAR_ACTION = request_actions(KEYWORDS_MASHINA, CAR)
-PARCEL = r"(?:pochta|poshta|posilka|yuk|dori|hujjat|paket|qogoz)"
-PARCEL_ACTION = request_actions(KEYWORDS_POCHTA, PARCEL)
-
-# Haydovchi "2 ta odam kam" deb yozishi mumkin. "Kamlar", "kamga" va
-# "kimga odam kam" esa bo'sh o'rin izlayotgan yo'lovchiga xos.
-DRIVER_OFFER_RE = re.compile(
-    r" (?:"
-    rf"(?<!kimga )(?<!kimda ){COUNT}(?:(?:{PERSON}|odam[mi]|odan) *)?"
-    rf"(?:ka+m(?:man|miz|iz)?(?! (?:bolsa|bosa|mi|joyga|{CAR} ))|ka|(?<=ta )km|yet(?:ish)?m(?:ayapti|ayabdi|aydi|edi)"
-    rf"|{NEED}|oli(?:sh|w)im kerak)"
-    rf"|(?=ol)(?<!taksi )(?<!taxi )(?<!mashina )(?<!moshina ){TAKING}"
-    r"|qatnay(?:man|miz)"
-    rf"|(?:odam|kishi|y[ou]lovchi|passajir|mijoz)(?:lar)? (?:{NEED}|qidir(?:aman|yapman|yapmiz)|bol?sa)"
-    r"|(?:odam|yuk|pochta) (?:bor )?bol?sa (?:tel|menga|tashab|yoz\w*)"
-    r"|(?<!olib )(?<!ob )(?:ket|bor)adiganlar (?:tel(?:efon)?|yozing\w*|chiqing\w*)"
-    r"|(?<!digan )(?:odam|y[ou]lovchi|passajir|mijoz) bormi"
-    r"|pochta bormi(?: \?)? [a-z]+ga (?:ketaman|ketamiz)"
-    rf"|kimga (?:{CAR}|moshin|joy|kobalt|cobalt|shofyor|shopir) {NEED}"
-    rf"|kimga {NEED} (?:{CAR}|joy)"
-    rf"|(?:{CAR}|moshin|joy|shofyor) *{NEED}(?:mi|lar| (?:b[ou]l?sa|bolganlar|kimga))"
-    r"|(?:olib|ob) *(?:ket|bor|kel)(?:aman|amiz|voman|vomiz)"
-    r"|(?:ketaman|ketamiz|boraman|boramiz) kim ketadi"
-    r"|(?:haydovchi|shofyor|shopyor|shopir|shafyor)man"
-    r"|yuraman|yuramiz|xizmatdamiz|xizmatdaman|bittasi kam|ker(?:ak|e)(?:mas| emas)"
-    r")\b"
-)
-
-# "Mashinada ayol bor" va "joy bor" kabi gaplar aniq so'rov ichida
-# kelganda ("kimda joy bor", "ayol bor mashina kerak") ham tekshiriladi.
-OFFER_CONTEXT_RE = re.compile(
-    r" (?:"
-    r"(?:joy|orin|orn)(?:lar)?(?:im|imiz)? (?:bor|qoldi|bosh|mavjud|qopti)"
-    r"|qolgani bosh"
-    rf"|{CAR} (?:bor|xizmat(?:i|lari)?)"
-    rf"|(?:{CAR}|salon)(?:m|im|si)?da (?:{COUNT})?{PERSON}(?:lar)? bor"
-    r"|(?:orqa(?: salon)?|oldi|bagaj) bosh(?! bolsin)"
-    r"|bosh (?:joy|orin)(?:lar)?(?:im|imiz)?(?=$| (?:bor|qoldi))"
-    rf"|{COUNT}(?:bosh )?(?:joy|orin)(?:lar)?(?= (?:tel|aloqa|yoz|[0-9]{{2}}))"
-    r"|uydan uyga|eshikdan eshikkacha|(?<!olib )(?<!ob )ketadiganlar yozsin"
-    r")\b(?! (?:mi|bolsa|bosa|\?))"
-)
-
-DIRECT_REQUEST_RE = re.compile(
-    r" (?:"
-    rf"(?:{CAR}|moshin|haydovchi|shopir|shofyor|joy(?:iz|ingiz)?|orin) *"
-    rf"(?:{NEED}|bor?mi|bor(?= mi\b| \?)|topiladimi|qidira(?:man|miz))"
-    r"|(?:olib|ob) *(?:ket|bor)(?:(?:a *ol|ol|ov|ib qoy)?[aei]dig[ao]n(?:lar|la)?"
-    r"|(?:a *ol|ol|ib qoya ol)?asiz(?:lar)?mi|ing(?:lar)?|ilar?|ib qoying)"
-    rf"|(?:kimda|kimni(?:ng)? {CAR}sida|qaysi akada|qay biringizda) "
-    rf"(?:{COUNT})?(?:kishiga |bosh |oldi )?(?:joy|orin|mashina) (?:bor|bosh|qoldi)"
-    r"|(?:joyi|joy|orin) (?:borlar?|bor (?:aka(?:lar)? )?bormi|bol?sa (?:olasizmi|yoz\w*))"
-    rf"|(?:{CAR}|salon)(?:ngiz|si)?da (?:{COUNT})?(?:ayol(?: kishi)?|qiz(?: bola)?) bor?mi"
-    r"|(?:ket|bor)moqchi(?:man|miz)"
-    r"|(?:tushirib|olib) (?:qoy|ket|bor)adigan odam bormi"
-    r")\b"
-)
-
-CUSTOMER_RE = re.compile(
-    r" (?:"
-    rf"(?:{PERSON}|opa|ona bola)(?:lar|im)? bor"
-    rf"|{GROUP}|y[ou]lovchim bor"
-    rf"|{COUNT}{PERSON}(?:ga joy|lik joy| {RIDER_ACTION})"
-    rf"|{CAR}(?:ni)? (?:{CAR_ACTION}|topish kerak|qidiryapmiz|chaqirmoqchimiz)"
-    rf"|{PARCEL}(?:lar)?(?:im)?(?:ni)? "
-    rf"(?:{PARCEL_ACTION}|bor|ketadi|(?:yubor|jonat)(?:aman|amiz|moqchi(?:man|miz)|ish(?:im|imiz)? {NEED}))"
-    rf"|(?:ket|bor|yolga chiq)ish(?:im|imiz|i)? {NEED}"
-    r"|(?:bir|bitta) ozim ket(?:aman|moqchiman)"
-    rf"|(?:kim(?:lar)?|qaysi (?:aka(?:lar)?|{CAR})) (?:meni |sh[eu]tdan |qachon |hozir |bugun )?(?:(?:olib|ob) *)?"
-    r"(?:(?:ket|bor|yur|ol|chiq|jona)(?:adi|oladi|a oladi|yapti|yabdi|ayapti|ydi|votti)|yolga chiq\w+)"
-    r"|(?:ket|bor|yur)(?:[aei]dig[ao]n|votgan)(?:lar|la)? (?:bor?mi|bol?sa)"
-    rf"|{COUNT}(?:{PERSON} )?kam(?:lar(?:ga)?|la|ga| bol?sa)"
-    rf"|kim[gd]a (?:{COUNT}(?:{PERSON} )?|{PERSON} )kam"
-    r")\b"
-)
-
-FARE_RE = re.compile(r" (?:qancha(?:dan|ga|kan|ekan)?|nech(?:a|i|chi)(?:dan|ga)?|nech *pul(?:ga)?)\b")
-FARE_SUBJECT_RE = re.compile(r" (?:yol *(?:kira(?:si)?|haqi|puli)|taksi|taxi|yolovchi)\b")
-RIDER_RE = re.compile(
-    rf" (?:{COUNT}(?:{PERSON}(?:man|miz)?|miz)|(?:sumka|chamadon|bagaj) bor|pochta {COUNT})\b"
-)
-TRAVEL_RE = re.compile(r" (?:ketvotti|ketvotdi|ketishadi|ketyapt\w*|(?:ket|bor)(?:aman|amiz|adi|moqchi))\b")
-
-# Guruh botlarining xizmat xabarlari va reklama chaqiriqlari.
-COMMUNITY = r"(?:guru[hx]|grupp?a?|kanal|chat|bot)(?:i?miz|i|lar)?"
-ADD_MEMBER = r"[qk][ou](?:sh|w)(?:i(?:n|l|sh)\w*|ib (?:keyin |song )?(?:yoz|yubor|taklif)\w*|gan(?:lar|ingiz|siz)\w*|dingiz|ma\w*|sangiz\w*)?"
-PROMOTION_RE = re.compile(
-    r" (?:"
-    rf"{COMMUNITY}(?:ga|da|dan|ni)? (?:(?!(?:{CAR}ga|yozdim|yozganman) )[a-z0-9]+ ){{0,7}}"
-    rf"(?:{ADD_MEMBER}|taklif (?:qil|et)\w*|kiriting|kiring|oting|otish uchun|marhamat|start bos\w*|kuzatib boring\w*)"
-    r"|bot(?:imiz)?ni ishga tushir\w*|xabaringiz ochirildi|yozish uchun ruxsat yoq"
-    r"|(?:odam|kishi|azo|dost)\w* [qk][ou]sh(?:dingiz|ganingiz|ishingiz|magun\w*)"
-    rf"|(?:yozish|xabar yuborish) uchun (?:[a-z0-9]+ ){{0,8}}(?:{ADD_MEMBER}|taklif qil\w*)"
-    r"|(?:qoshdingiz|qoshganingiz|qoshildi) [0-9]+ [0-9]+"
-    r"|(?:obuna|azo) (?:bol|bol?(?:ing\w*|ish\w*|mag\w*))|dostlaringizni taklif qil\w*"
-    r"|(?:havola|link)\w* (?:orqali royxat\w*|bos\w*)|ilova\w* (?:yuklab ol\w*|ornating\w*)"
-    r"|bepul reklama|reklama$|reklama (?:uchun|boyicha|ber\w*|joyla\w*|narx\w*|xizmat\w*|qilish|va hamkorlik)"
-    r"|(?:bizga|(?:bot|ilova) orqali) buyurtma (?:bering\w*|qiling\w*)|promo *kod\w*|(?:aksiya|buyurtmaga) (?:[a-z0-9]+ ){0,4}chegirma"
-    r"|(?:kuniga|oyiga) (?:[a-z0-9]+ ){0,5}daromad|pul ishla(?:ng\w*|shni|sh uchun)"
-    r"|onlayn pul ishlash|oson pul top\w*|pul tikib yut\w*"
-    r"|ishga (?:taklif|qabul) (?:qil\w*|et\w*)|sovrinli tanlov\w*|sovrin yutib ol\w*"
-    r"|podpishi\w* (?:na |na nash )?kanal|podpisatsya na kanal|dobav\w* \d+ chelovek"
-    r")\b"
-)
-
-# "Guruhga" va "kanaldan" kabi so'zlar manzil sifatida hisoblanmaydi.
-DIRECTION_RE = re.compile(
-    rf" (?!(?:{COMMUNITY}|ish|havola|link|telegram)(?:ga|dan)\b)[a-z]{{4,}}(?:[gkq]a|dan)\b"
-)
-
-
-# Raqamning o'zi yetarli emas. Uni mashina modeli, qatnov yoki tarif
-# bilan birga tekshiramiz. Mijoz aytgan narxni taklifdan ajratamiz.
-AD_DETAIL_RE = re.compile(
-    r" (?:cobalt|kobalt|ne[xk]si?ya|nexia|gentra|jentra|lacetti|lasetti|qatnov|\d+ *mingdan)\b"
-)
-PASSENGER_TERMS_RE = re.compile(
-    rf" (?:{GROUP}|{NEED}|bolsa yaxshi|(?:pochta|yuk|posilka) bor|(?:ber|tol[ae]y?|tol)"
-    r"(?:aman|amiz|man|miz)|kim (?:ol|ket|bor)\w*)\b"
-)
-
-
-# Ko'p xabarlarda taklif yoki reklama belgisi uchramaydi. Ularda pastdagi
-# uchta batafsil tekshiruvni o'tkazib yuborish uchun so'z boshlarini izlaymiz.
-OFFER_OR_PROMO_RE = re.compile(" " + compile_keyword_pattern("""
-    orin orn oldi orqa bagaj mosh mash taksi taxi salon bosh uydan eshikdan qolgani yozsin
-    cob kob nex nek gent jent lacet laset qatnov
-    guruh gurux grup chat bot kanal qosh kosh kush qush uchun obuna azo dostlar havola link ilova
-    reklama promo aksiya buyurtma kuniga oyiga pul ishga sovrin podpi dobav xabaringiz
-""".split()).pattern)
-
-
-# Bir xil matn qayta kelsa, faqat saralash natijasi qayta ishlatiladi.
-@lru_cache(maxsize=512)
-def is_customer_request(text):
-    """Haydovchi taklifidan yo'lovchi yoki yuk egasining so'rovini ajratadi."""
-    if not text:
-        return False
-    # Birinchi so'z ham boshqa so'zlar kabi bo'sh joydan keyin boshlanadi.
-    message = ' ' + intent_text(text)
-    if DRIVER_OFFER_RE.search(message):
-        return False
-    check_offer = 'joy' in message or 'mingdan' in message or OFFER_OR_PROMO_RE.search(message)
-    if check_offer:
-        if PROMOTION_RE.search(message):
-            return False
-        if DIRECT_REQUEST_RE.search(message):
-            return True
-        if OFFER_CONTEXT_RE.search(message):
-            return False
-        if AD_DETAIL_RE.search(message) and PHONE_RE.search(text):
-            return bool(PASSENGER_TERMS_RE.search(message))
-    if REQUEST_KEYWORDS_RE.search(message):
-        return True
-    if CUSTOMER_RE.search(message) or (not check_offer and DIRECT_REQUEST_RE.search(message)):
-        return True
-
-    # Yangi manzillarni ham yo'lovchi soni va yo'nalish qo'shimchasidan aniqlaymiz.
-    if RIDER_RE.search(message):
-        return bool(
-            TRAVEL_RE.search(message) or INTENT_PLACE_RE.search(message)
-            or (DIRECTION_RE.search(message) and not message.endswith((' keldi', ' ketdi', ' bordi')))
-        )
-    if FARE_RE.search(message):
-        return bool(FARE_SUBJECT_RE.search(message) or INTENT_PLACE_RE.search(message))
-    return bool(TRAVEL_RE.search(message) and INTENT_PLACE_RE.search(message))
 
 
 def format_announcement(text, chat_id, msg_id, chat_info, sender_info, post_author=None, *, link_mode='mention'):
@@ -1348,7 +1116,7 @@ async def handler(event):
         return
 
     text = event.raw_text
-    if not is_customer_request(text):
+    if not matches_keywords(text):
         # Keyingi tahrirda e'lon paydo bo'lsa, xabar yana tekshiriladi.
         RECENT_MESSAGES.put(key, False)
         return
