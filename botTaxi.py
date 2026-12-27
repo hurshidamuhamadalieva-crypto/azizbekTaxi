@@ -2,6 +2,7 @@ import re
 import time
 import asyncio
 import logging
+import warnings
 from collections import Counter, OrderedDict, deque
 from contextlib import suppress
 from html import escape
@@ -579,7 +580,7 @@ MAX_SENDER_CACHE = 8000
 MAX_CHAT_CACHE = 4000
 METADATA_TIMEOUT = 0.35  # Kam uchraydigan tarmoq so'rovi e'lonni ushlab qolmasin.
 MAX_BODY_UNITS = 1800
-GROUP_REFRESH_INTERVAL = 60
+GROUP_REFRESH_INTERVAL = 5 * 60
 GROUP_REFRESH_TIMEOUT = 120
 
 
@@ -917,7 +918,7 @@ async def send_announcement(entity, message_text, formatting, fallback):
             if waited:
                 raise
             waited = True
-            logger.warning('Yuborish kechiktirildi: %s, kutish=%s s', type(exc).__name__, exc.seconds)
+            logger.debug('Yuborish kechiktirildi: %s, kutish=%s s', type(exc).__name__, exc.seconds)
             await asyncio.sleep(exc.seconds)
         except (errors.EntityMentionUserInvalidError, errors.UserIdInvalidError,
                 errors.UserInvalidError, errors.MsgIdInvalidError, errors.EntityBoundsInvalidError,
@@ -925,7 +926,7 @@ async def send_announcement(entity, message_text, formatting, fallback):
             if fallback is None:
                 raise
             # Manba xabari yoki mijoz havolasi yaroqsiz bo'lsa, zaxira aloqa yo'lidan foydalanamiz.
-            logger.warning('Zaxira havola bilan qayta yuborish: %s', type(exc).__name__)
+            logger.debug('Zaxira havola bilan qayta yuborish: %s', type(exc).__name__)
             message_text = fallback()
             formatting = {'parse_mode': 'html'}
             fallback = None
@@ -968,7 +969,7 @@ async def handler(event):
             try:
                 input_user = await get_profile_input(event, sender_info)
             except (TypeError, RuntimeError) as exc:
-                logger.warning('Profil olinmadi: xabar=%s/%s, sabab=%s: %s',
+                logger.debug('Profil olinmadi: xabar=%s/%s, sabab=%s: %s',
                                event.chat_id, event.id, type(exc).__name__, exc)
                 input_user = None
             fallback = lambda: render({**sender_info, 'id': None})
@@ -990,17 +991,19 @@ async def handler(event):
             if isinstance(result, Exception):
                 FLOW_COUNTS['errors'] += 1
                 LAST_ERRORS.append(f'yuborish:{type(result).__name__}')
-                logger.error('E’lon yuborilmadi: manzil=%s, xabar=%s/%s, sabab=%s: %s',
+                logger.error('❌ E’lon yuborilmadi')
+                logger.debug('Yuborish xatosi: manzil=%s, xabar=%s/%s, sabab=%s: %s',
                              target_id, event.chat_id, event.id, type(result).__name__, result)
             else:
                 FLOW_COUNTS['sent'] += 1
-                logger.info('E’lon yuborildi: manzil=%s, xabar=%s/%s',
-                            target_id, event.chat_id, event.id)
+                logger.info('✅ E’lon yuborildi')
+                logger.debug('Manzil=%s, xabar=%s/%s', target_id, event.chat_id, event.id)
     except Exception as exc:
         FLOW_COUNTS['errors'] += 1
         LAST_ERRORS.append(f'qayta_ishlash:{type(exc).__name__}')
-        logger.exception('E’lonni qayta ishlashda xatolik: %s/%s, sabab=%s',
-                         event.chat_id, event.id, type(exc).__name__)
+        logger.error('❌ E’lon yuborilmadi')
+        logger.debug('E’lonni qayta ishlashda xatolik: %s/%s, sabab=%s',
+                     event.chat_id, event.id, type(exc).__name__, exc_info=True)
 
 
 # =================== START ===================
@@ -1012,11 +1015,8 @@ async def warm_up_cache():
             CHAT_CACHE.put(dialog.id, chat_info_from_entity(entity))
             if dialog.id not in SKIPPED_CHATS:
                 discovered.add(dialog.id)
-    added = discovered - MONITORED_CHAT_IDS
     MONITORED_CHAT_IDS.clear()
     MONITORED_CHAT_IDS.update(discovered)
-    if added:
-        logger.info('Nazoratga %s ta guruh/kanal qo‘shildi', len(added))
     return len(discovered)
 
 
@@ -1025,11 +1025,12 @@ async def request_update_sync():
         # Telethon'ning rasmiy catch_up metodi update farqlarini so'raydi.
         await client.catch_up()
     except Exception:
-        logger.exception('Telegram yangilanishlarini qayta so‘rashda xatolik')
+        logger.error('❌ Sinxronlashda xatolik')
+        logger.debug('Telegram yangilanishlarini qayta so‘rashda xatolik', exc_info=True)
 
 
 def log_flow_status():
-    logger.info(
+    logger.debug(
         'Oqim: update=%s, xabar=%s, guruh_xabari=%s, chetlatilgan=%s, '
         'mos=%s, yuborilgan=%s, xato=%s; nazorat=%s ta guruh/kanal%s',
         FLOW_COUNTS['updates'], FLOW_COUNTS['messages'], FLOW_COUNTS['group_messages'],
@@ -1043,11 +1044,11 @@ async def cache_refresher():
     while True:
         await asyncio.sleep(GROUP_REFRESH_INTERVAL)
         try:
-            count = await asyncio.wait_for(warm_up_cache(), timeout=GROUP_REFRESH_TIMEOUT)
-            logger.info('Guruhlar yangilandi: %s ta; navbatdagi tekshiruv %s soniyada',
-                        count, GROUP_REFRESH_INTERVAL)
+            await asyncio.wait_for(warm_up_cache(), timeout=GROUP_REFRESH_TIMEOUT)
+            logger.info('✅ Guruhlar yangilandi')
         except Exception:
-            logger.exception('Kesh yangilashda xatolik')
+            logger.error('❌ Guruhlar yangilanmadi')
+            logger.debug('Kesh yangilashda xatolik', exc_info=True)
         await request_update_sync()
         log_flow_status()
 
@@ -1082,10 +1083,11 @@ async def main():
         try:
             if count is None:
                 count = await asyncio.wait_for(warm_up_cache(), timeout=GROUP_REFRESH_TIMEOUT)
-            logger.info('Taxi bot ishga tushdi: %s ta guruh/kanal; yangilash har %s soniyada',
-                        count, GROUP_REFRESH_INTERVAL)
+            logger.debug('Nazoratdagi guruhlar: %s', count)
         except Exception:
-            logger.exception('Boshlang‘ich kesh to‘lmadi; bot ishlashda davom etadi')
+            logger.error('❌ Guruhlar yuklanmadi')
+            logger.debug('Boshlang‘ich kesh to‘lmadi', exc_info=True)
+        logger.info('🚕 Bot ishga tushdi')
         await request_update_sync()
         refresher = asyncio.create_task(cache_refresher(), name='group_refresher')
         await client.run_until_disconnected()
@@ -1102,6 +1104,11 @@ async def main():
 
 
 if __name__ == '__main__':
-    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
+    logging.basicConfig(level=logging.INFO, format='%(message)s')
+    logging.getLogger('telethon').setLevel(logging.WARNING)
+    warnings.filterwarnings(
+        'ignore', message='Using async sessions support is an experimental feature',
+        category=UserWarning, module=r'telethon\.utils',
+    )
     with suppress(KeyboardInterrupt):
         asyncio.run(main())
