@@ -994,8 +994,8 @@ async def handler(event):
                              target_id, event.chat_id, event.id, type(result).__name__, result)
             else:
                 FLOW_COUNTS['sent'] += 1
-        # Har e'londa konsolga yozish katta oqimda ortiqcha I/O qiladi.
-        logger.debug('E’lon qayta ishlandi: %s/%s', event.chat_id, event.id)
+                logger.info('E’lon yuborildi: manzil=%s, xabar=%s/%s',
+                            target_id, event.chat_id, event.id)
     except Exception as exc:
         FLOW_COUNTS['errors'] += 1
         LAST_ERRORS.append(f'qayta_ishlash:{type(exc).__name__}')
