@@ -5,6 +5,7 @@ import logging
 import warnings
 from collections import Counter, OrderedDict, deque
 from contextlib import suppress
+from datetime import datetime, timedelta, timezone
 from html import escape
 from random import randint
 from telethon import TelegramClient, errors, events, utils
@@ -159,6 +160,7 @@ KEYWORDS_ODAM_BOR = [
     'yaypandan toshkentga 2 ta odam', 'yaypanga 1kishi', 'yaypanga 2 kishi', 'yaypanga 3kishi',
     'yunusoboddan 1 kishi', 'yunusoboddan 2kishi', 'yunusoboddan oltiariqqa bitta odam',
     'yunusobodga 1kishi', 'yunusobodga 2 kishi',
+    "fargonadan toshkentga yo'lovchi", "farg'onadan bo'kaga bir kishi",
 
     # Kirill
     '1 киши бор', '1 киши бор еди', '1 киши бор екан', '1 киши екан', '1 киши ҳозирга экан',
@@ -259,6 +261,7 @@ KEYWORDS_ODAM_BOR = [
     'янгиёлдан 1киши', 'янгиёлдан 2 киши', 'янгиқоргонга 1 киши', 'янгиқоргонга 2киши',
     'қибрайдан 1киши', 'қибрайдан 2 киши', 'қибрайдан фарғонага 2 та одам', 'қувага 1 киши',
     'қувага 2киши', 'қувага 3 киши', 'қувадан 1 киши', 'қувадан 2киши', 'қувадан 3 киши',
+    'фаргонадан тошкентга йўловчи', 'фарғонадан бўкага бир киши',
 
     # Aralash yozuv
     '1 киwи бор еди', '1 киwи бор екан', '2 киwи бор еди', '2 киwи бор екан', '2 киwимиз',
@@ -302,6 +305,7 @@ KEYWORDS_MASHINA = [
     'taksi chaqirmoqchiman', 'taksi izlayapman', 'taksi kere', 'taksi kutyapman',
     'taksi qidiryapman', 'taksi topiladimi', 'taksidan joy kerak', 'taksiga joy kerak',
     "yo'lda joy bormi", "yolg'iz ketishga taksi",
+    'taksi kerk', 'taksikere', 'taksikerak', 'taksi zarur', 'taksi topib bering',
 
     # Kirill
     '1киши аёл кишили машина керак', 'акалар срочно тошкенга мошина кере тел кворилар!!!',
@@ -329,6 +333,7 @@ KEYWORDS_MASHINA = [
     'такси топиладими', 'такси чақириб беринг', 'такси чақирмоқчиман', 'такси қидиряпман',
     'таксига жой керак', 'таксидан жой керак', 'шафёр керак', 'шопир борми', 'шофёр борми',
     'ёлғиз кетишга такси', 'ҳайдовчи борми', 'ҳайдовчи топиладими', 'ҳозир жўнайдиган машина',
+    'такси керк', 'таксикере', 'таксикерак', 'такси зарур', 'такси топиб беринг',
 
     # Aralash yozuv
     'машina кераа', 'машина керeк',
@@ -392,6 +397,7 @@ KEYWORDS_KETISH = [
     "farg'onaga ketayapman", 'ketayotgan mashina', "kim jo'nayapti", 'kim ketayapti',
     'kim olib keta oladi', 'rishtonga ketmoqchimiz', 'toshkentga ketishimiz kerak',
     'toshkentga ketmoqchiman',
+    'bukaga kim boradi', "bo'kaga kim boradi", '43 kalonkaga kim boradi',
 
     # Kirill
     'багдодга кетиши керак', 'бағдодга кетиши керак', 'кетади', 'кетвотди', 'кетвотти',
@@ -403,6 +409,7 @@ KEYWORDS_KETISH = [
     'андижонга ким олади', 'андижондан ким олади', 'кетаётган машина', 'ким жўнаяпти',
     'ким кетаяпти', 'ким олади', 'ким олиб кета олади', 'риштонга кетмоқчимиз',
     'тошкентга кетишимиз керак', 'тошкентга кетмоқчиман', 'фарғонага кетаяпман',
+    'букага ким боради', 'бўкага ким боради', '43 калонкага ким боради',
 
     # Aralash yozuv
     'юредигaнла борми', 'юредигaнлар боми', 'юредигaнлар борми',
@@ -583,6 +590,8 @@ METADATA_TIMEOUT = 0.35  # Kam uchraydigan tarmoq so'rovi e'lonni ushlab qolmasi
 MAX_BODY_UNITS = 1800
 GROUP_REFRESH_INTERVAL = 5 * 60
 GROUP_REFRESH_TIMEOUT = 120
+UPDATE_SYNC_INTERVAL = 60
+MAX_RECENT_MESSAGES = 100_000
 
 
 class TTLCache:
@@ -617,6 +626,13 @@ METADATA_REQUESTS = {}
 TARGET_ENTITIES = {}
 SKIPPED_CHATS = frozenset(SKIP_CHAT_IDS) | frozenset(TARGET_CHAT_IDS)
 MONITORED_CHAT_IDS = set()
+# E'lonni jonli oqim, tahrir va tarixdan bir vaqtda olish mumkin.
+RECENT_MESSAGES = TTLCache(MAX_RECENT_MESSAGES)
+SENT_TO = TTLCache(MAX_RECENT_MESSAGES)
+IN_FLIGHT = set()
+DIALOG_HEADS = {}
+HISTORY_CURSORS = {}
+STARTED_AT = None
 FLOW_COUNTS = Counter()
 LAST_ERRORS = deque(maxlen=2)
 DELIVERY_READY = None
@@ -945,9 +961,18 @@ async def handler(event):
     if event.chat_id in SKIPPED_CHATS:
         FLOW_COUNTS['skipped'] += 1
         return
+    key = (event.chat_id, event.id)
+    if key in IN_FLIGHT or RECENT_MESSAGES.get(key) is True:
+        return
+
     text = event.raw_text
     if not matches_keywords(text):
+        # Keyingi tahrirda e'lon paydo bo'lsa, xabar yana tekshiriladi.
+        RECENT_MESSAGES.put(key, False)
         return
+    # Avval mos kelmagan xabarning yangi tahriri yuborilmasa, tarixdan tiklanadi.
+    RECENT_MESSAGES.data.pop(key, None)
+    IN_FLIGHT.add(key)
     FLOW_COUNTS['matched'] += 1
     try:
         # Start paytida kelgan mos xabarlar manzil tayyor bo'lguncha saqlanadi.
@@ -957,7 +982,7 @@ async def handler(event):
             raise RuntimeError('Yuborish manzillari tayyor emas')
         chat_info, sender_info = await asyncio.gather(get_chat_info(event), get_sender_info(event))
         confidence = choose_confidence(text)
-        post_author = getattr(event.message, 'post_author', None)
+        post_author = getattr(event, 'post_author', None) or getattr(event.message, 'post_author', None)
 
         def render(sender):
             return format_announcement(
@@ -984,41 +1009,102 @@ async def handler(event):
         else:
             message_text = render(sender_info)
         # InputPeer oldindan topilgan: har e'londa manzilni SQLite'dan izlamaydi.
+        targets = {
+            tid: entity for tid, entity in TARGET_ENTITIES.items()
+            if not SENT_TO.get((key, tid))
+        }
         results = await asyncio.gather(*(
             send_announcement(entity, message_text, formatting, fallback)
-            for entity in TARGET_ENTITIES.values()
+            for entity in targets.values()
         ), return_exceptions=True)
-        for target_id, result in zip(TARGET_ENTITIES, results):
-            if isinstance(result, Exception):
+        for target_id, result in zip(targets, results):
+            if isinstance(result, BaseException):
                 FLOW_COUNTS['errors'] += 1
                 LAST_ERRORS.append(f'yuborish:{type(result).__name__}')
                 logger.error('❌ E’lon yuborilmadi')
                 logger.debug('Yuborish xatosi: manzil=%s, xabar=%s/%s, sabab=%s: %s',
                              target_id, event.chat_id, event.id, type(result).__name__, result)
             else:
+                SENT_TO.put((key, target_id), True)
                 FLOW_COUNTS['sent'] += 1
                 logger.info('✅ E’lon yuborildi')
                 logger.debug('Manzil=%s, xabar=%s/%s', target_id, event.chat_id, event.id)
+        if all(not isinstance(result, BaseException) for result in results):
+            RECENT_MESSAGES.put(key, True)
     except Exception as exc:
         FLOW_COUNTS['errors'] += 1
         LAST_ERRORS.append(f'qayta_ishlash:{type(exc).__name__}')
         logger.error('❌ E’lon yuborilmadi')
         logger.debug('E’lonni qayta ishlashda xatolik: %s/%s, sabab=%s',
                      event.chat_id, event.id, type(exc).__name__, exc_info=True)
+    finally:
+        IN_FLIGHT.discard(key)
 
 
 # =================== START ===================
 async def warm_up_cache():
     discovered = set()
+    heads = {}
     async for dialog in client.iter_dialogs(ignore_migrated=True):
         entity = dialog.entity
         if isinstance(entity, (Channel, Chat)):
             CHAT_CACHE.put(dialog.id, chat_info_from_entity(entity))
-            if dialog.id not in SKIPPED_CHATS:
-                discovered.add(dialog.id)
+            if dialog.id in SKIPPED_CHATS or getattr(entity, 'left', False):
+                continue
+            discovered.add(dialog.id)
+            if getattr(dialog, 'message', None) is not None:
+                heads[dialog.id] = dialog.message
+    DIALOG_HEADS.clear()
+    DIALOG_HEADS.update(heads)
+    for chat_id in HISTORY_CURSORS.keys() - discovered:
+        del HISTORY_CURSORS[chat_id]
     MONITORED_CHAT_IDS.clear()
     MONITORED_CHAT_IDS.update(discovered)
     return len(discovered)
+
+
+async def recover_missing_messages():
+    """Faqat tekshirilmagan oraliqlarni o'qiydi. Jonli xabarlar mustaqil ishlanadi."""
+    for chat_id, latest in list(DIALOG_HEADS.items()):
+        previous = HISTORY_CURSORS.get(chat_id)
+        if previous is None and (STARTED_AT is None or latest.date < STARTED_AT):
+            # Birinchi ishga tushishda eski e'lonlarni qayta yubormaymiz.
+            HISTORY_CURSORS[chat_id] = latest.id
+            continue
+        try:
+            # Oxirgi xabar dialog bilan birga keladi, unga qo'shimcha so'rov kerak emas.
+            # Tahrirlangan oxirgi xabarning ID raqami o'zgarishsiz qoladi.
+            edited = getattr(latest, 'edit_date', None)
+            if previous is not None and latest.id <= previous:
+                if edited and STARTED_AT and edited >= STARTED_AT:
+                    await handler(latest)
+                continue
+            if RECENT_MESSAGES.get((chat_id, latest.id)) is None or edited:
+                await handler(latest)
+            if previous is None or any(
+                RECENT_MESSAGES.get((chat_id, mid)) is None
+                for mid in range(previous + 1, latest.id)
+            ):
+                options = {'min_id': previous} if previous is not None else {
+                    'offset_date': STARTED_AT - timedelta(seconds=1),
+                }
+                async for msg in client.iter_messages(
+                    chat_id, max_id=latest.id, reverse=True, wait_time=1, **options,
+                ):
+                    if RECENT_MESSAGES.get((chat_id, msg.id)) is None or getattr(msg, 'edit_date', None):
+                        await handler(msg)
+                    # Yuborish tugallanmasa, keyingi tekshiruv shu xabardan davom etadi.
+                    if RECENT_MESSAGES.get((chat_id, msg.id)) is None:
+                        break
+                    HISTORY_CURSORS[chat_id] = msg.id
+                else:
+                    if RECENT_MESSAGES.get((chat_id, latest.id)) is not None:
+                        HISTORY_CURSORS[chat_id] = latest.id
+            elif RECENT_MESSAGES.get((chat_id, latest.id)) is not None:
+                HISTORY_CURSORS[chat_id] = latest.id
+        except Exception:
+            logger.error('❌ Xabarlar tekshirilmadi')
+            logger.debug('Tarixni tekshirishda xato: guruh=%s', chat_id, exc_info=True)
 
 
 async def request_update_sync():
@@ -1041,21 +1127,34 @@ def log_flow_status():
     )
 
 
-async def cache_refresher():
+async def update_sync_loop():
     while True:
-        await asyncio.sleep(GROUP_REFRESH_INTERVAL)
-        try:
-            await asyncio.wait_for(warm_up_cache(), timeout=GROUP_REFRESH_TIMEOUT)
-            logger.info('✅ Guruhlar yangilandi')
-        except Exception:
-            logger.error('❌ Guruhlar yangilanmadi')
-            logger.debug('Kesh yangilashda xatolik', exc_info=True)
+        await asyncio.sleep(UPDATE_SYNC_INTERVAL)
         await request_update_sync()
-        log_flow_status()
+
+
+async def cache_refresher():
+    recovery = None
+    try:
+        while True:
+            if recovery is None or recovery.done():
+                recovery = asyncio.create_task(recover_missing_messages(), name='gap_recovery')
+            await asyncio.sleep(GROUP_REFRESH_INTERVAL)
+            try:
+                await asyncio.wait_for(warm_up_cache(), timeout=GROUP_REFRESH_TIMEOUT)
+                logger.info('✅ Guruhlar yangilandi')
+            except Exception:
+                logger.error('❌ Guruhlar yangilanmadi')
+                logger.debug('Kesh yangilashda xatolik', exc_info=True)
+            log_flow_status()
+    finally:
+        if recovery is not None:
+            recovery.cancel()
+            await asyncio.gather(recovery, return_exceptions=True)
 
 
 async def main():
-    global client, DELIVERY_READY
+    global client, DELIVERY_READY, STARTED_AT
     client = TelegramClient(
         'taxi_session', api_id, api_hash,
         sequential_updates=False, receive_updates=True, auto_reconnect=True,
@@ -1063,12 +1162,19 @@ async def main():
     )
     DELIVERY_READY = asyncio.Event()
     TARGET_ENTITIES.clear()
+    RECENT_MESSAGES.data.clear()
+    SENT_TO.data.clear()
+    IN_FLIGHT.clear()
+    DIALOG_HEADS.clear()
+    HISTORY_CURSORS.clear()
+    STARTED_AT = datetime.now(timezone.utc).replace(microsecond=0)
     FLOW_COUNTS.clear()
     LAST_ERRORS.clear()
     # Tinglovchilar ulanishdan avval qo'shiladi: start paytidagi xabar ham yo'qolmaydi.
     client.add_event_handler(observe_update, events.Raw())
     client.add_event_handler(handler, events.NewMessage())
-    refresher = None
+    client.add_event_handler(handler, events.MessageEdited())
+    background = []
     try:
         await client.start()
         count = None
@@ -1090,12 +1196,11 @@ async def main():
             logger.debug('Boshlang‘ich kesh to‘lmadi', exc_info=True)
         logger.info('🚕 Bot ishga tushdi')
         await request_update_sync()
-        refresher = asyncio.create_task(cache_refresher(), name='group_refresher')
+        background.append(asyncio.create_task(cache_refresher(), name='group_refresher'))
+        background.append(asyncio.create_task(update_sync_loop(), name='update_sync'))
         await client.run_until_disconnected()
     finally:
-        tasks = list(METADATA_REQUESTS.values())
-        if refresher is not None:
-            tasks.append(refresher)
+        tasks = list(METADATA_REQUESTS.values()) + background
         for task in tasks:
             task.cancel()
         if tasks:
