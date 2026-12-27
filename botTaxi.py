@@ -7,7 +7,6 @@ from collections import Counter, OrderedDict, deque
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from html import escape
-from random import randint
 from telethon import TelegramClient, errors, events, utils
 from telethon.extensions import html as telegram_html
 from telethon.tl.types import (
@@ -453,8 +452,10 @@ KEYWORDS_YONALISH = [
     'фарғонага неча пул', 'фарғонадан тошкентга йўлкира', 'эртага марғилонга ким боради',
     'эрталаб тошкентга ким боради', 'яйпанга қанча', 'қувага қанча',
     'ҳозир фарғонага ким боради', 'кетиш керек', 'кетиш керак', 'кетиш кере',
-    'любой мошина', 'любой машина',
-    'мошина бир киши', 'машина бир киши',
+    'любой мошина', 'любой машина','odamim blr', 'odamim bor', 'odamim br', 'odamim b0r', 'odamimbor',
+    'одамим блр', 'одамим бор', 'одамим бр', 'одамимбор',
+    'мошина бир киши', 'машина бир киши', 'odamm bor', 'odam blr', 'odam bor', 'odam br', 'odam b0r', 'odambor',
+    'одамм бор', 'одам блр', 'одам бор', 'одам бр', 'одам б0р', 'одамбoр',
 ]
 
 # Boshqa iboralar
@@ -814,21 +815,7 @@ def extract_route(text):
     return None
 
 
-LARGE_PASSENGER_COUNT_RE = re.compile(
-    r'(?<!\w)(?:[34]\s*(?:-?\s*(?:ta|та)\s*)?'
-    r'|(?:uch(?:ta)?|to[\x27‘’ʻʼ`]?rt(?:ta)?|уч(?:та)?|т[ўу]рт(?:та)?)\s+)'
-    r'(?:odam|kishi(?:miz)?|kiwi|одам|киши(?:миз)?)(?!\w)',
-    re.IGNORECASE,
-)
-
-
-def choose_confidence(text):
-    """So'ralgan tasodifiy ko'rsatkich; haqiqiy ishonchlilik o'lchovi emas."""
-    return randint(30, 60) if LARGE_PASSENGER_COUNT_RE.search(text) else randint(70, 100)
-
-
-def format_announcement(text, chat_id, msg_id, chat_info, sender_info, post_author=None,
-                        *, confidence=None):
+def format_announcement(text, chat_id, msg_id, chat_info, sender_info, post_author=None):
     profile_phone = normalize_profile_phone(sender_info.get('phone')) if sender_info else None
     phone = profile_phone
     if not phone:
@@ -852,12 +839,8 @@ def format_announcement(text, chat_id, msg_id, chat_info, sender_info, post_auth
 
     if profile_url:
         owner_display = f'<a href="{escape(profile_url, quote=True)}">{owner_display}</a>'
-    if confidence is None:
-        confidence = choose_confidence(text)
     lines = [
         '✅ <b>Янги заказ</b>',
-        '',
-        f'🎯 <b>Ишонч:</b> {confidence}%',
         '',
         f'👤 <b>Мижоз:</b> {owner_display}',
         '',
@@ -873,7 +856,6 @@ def format_announcement(text, chat_id, msg_id, chat_info, sender_info, post_auth
         original_url = build_message_link(chat_id, chat_info.get('username'), msg_id)
         if original_url:
             lines.extend(['', f'📨 <a href="{escape(original_url, quote=True)}">Асл хабарга ўтиш</a>'])
-    lines.extend(['', '<a href="https://t.me/habarchi_super_bot">АВТО ХАБАРЧИ БОТ</a>'])
     return '\n'.join(lines)
 
 
@@ -983,12 +965,11 @@ async def handler(event):
         if not TARGET_ENTITIES:
             raise RuntimeError('Yuborish manzillari tayyor emas')
         chat_info, sender_info = await asyncio.gather(get_chat_info(event), get_sender_info(event))
-        confidence = choose_confidence(text)
         post_author = getattr(event, 'post_author', None) or getattr(event.message, 'post_author', None)
 
         def render(sender):
             return format_announcement(
-                text, event.chat_id, event.id, chat_info, sender, post_author, confidence=confidence,
+                text, event.chat_id, event.id, chat_info, sender, post_author,
             )
 
         formatting = {'parse_mode': 'html'}
