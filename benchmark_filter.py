@@ -17,15 +17,23 @@ def main():
         'Bugun yangi mashina sotiladi, narxi kelishiladi. ' * 20,
         'Salom akalar! ' * 100 + 'pochta bor',
         '🚕 ' * 500 + 'mashina kerak',
+        'Mashinada ayol kishi bor. 2 ta odam kam',
+        'Шу ерга кетади',
+        'Toshkentga 1ta kamlarga odam bor',
+        'Фарғона Тошкент. Аёл бор, 2та кам',
     ]
-    corpus = rng.choices(samples, weights=[40, 20, 10, 20, 5, 5], k=1000)
+    corpus = rng.choices(samples, weights=[25, 15, 10, 10, 5, 5, 10, 5, 5, 10], k=1000)
     assert all(bool(legacy.search(text)) == bot.matches_keywords(text) for text in corpus)
     old = statistics.median(timeit.repeat(lambda: [bool(legacy.search(t)) for t in corpus], number=1, repeat=5))
     new = statistics.median(timeit.repeat(lambda: [bot.matches_keywords(t) for t in corpus], number=1, repeat=5))
+    context = statistics.median(timeit.repeat(
+        lambda: [bot.is_customer_request(t) for t in corpus], number=1, repeat=5,
+    ))
     print(f'Corpus: {len(corpus)} messages; {len(bot.KEYWORDS)} keywords; median of 5 runs')
-    print(f'Original filter: {old * 1000:.2f} ms ({len(corpus) / old:,.0f} messages/s)')
-    print(f'New filter:      {new * 1000:.2f} ms ({len(corpus) / new:,.0f} messages/s)')
-    print(f'Local filter speedup: {old / new:.2f}x (Telegram network excluded)')
+    print(f'Original keywords: {old * 1000:.2f} ms ({len(corpus) / old:,.0f} messages/s)')
+    print(f'Keyword trie:      {new * 1000:.2f} ms ({len(corpus) / new:,.0f} messages/s)')
+    print(f'Context filter:    {context * 1000:.2f} ms ({len(corpus) / context:,.0f} messages/s)')
+    print(f'Keyword lookup speedup: {old / new:.2f}x (Telegram network excluded)')
 
 
 if __name__ == '__main__':

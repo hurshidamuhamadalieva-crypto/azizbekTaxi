@@ -648,7 +648,12 @@ DELIVERY_READY = None
 
 
 def chat_info_from_entity(chat):
+    input_chat = None
+    if isinstance(chat, (Channel, Chat)):
+        with suppress(TypeError):
+            input_chat = utils.get_input_peer(chat)
     return {
+        'input_chat': input_chat,
         'title': getattr(chat, 'title', None) or 'Guruh',
         'username': get_username(chat),
     }
@@ -660,7 +665,7 @@ def sender_info_from_entity(sender, sender_id, cached=None):
     ) if part).strip() or getattr(sender, 'title', None) or 'Фойдаланувчи'
     info = {
         'id': sender_id,
-        'is_user': isinstance(sender, User),
+        'is_user': sender_id > 0 and not isinstance(sender, (Channel, Chat)),
         'username': get_username(sender),
         'phone': getattr(sender, 'phone', None),
         'display_name': display_name,
@@ -718,10 +723,16 @@ async def get_chat_info(event):
 
 
 async def get_sender_info(event):
-    sender_id = event.sender_id
-    if sender_id is None:
-        return None
     sender = getattr(event, 'sender', None)
+    sender_id = getattr(event, 'sender_id', None)
+    if sender_id is None:
+        author = getattr(event, 'from_id', None)
+        if isinstance(author, PeerUser):
+            sender_id = author.user_id
+        elif isinstance(sender, User):
+            sender_id = sender.id
+        else:
+            return None
     cached = SENDER_CACHE.get(sender_id)
     if sender is not None and not getattr(sender, 'min', False):
         info = sender_info_from_entity(sender, sender_id, cached)
@@ -757,9 +768,12 @@ def shorten(text, max_units):
 
 # Yo'nalish faqat matndan, tarmoq so'rovisiz aniqlanadi.
 ROUTE_PLACES = {
-    'Toshkent': ('toshkent', 'tashkent', 'toshken', 'toshket', 'tosh', 'tow', 'тошкент', 'ташкент', 'тош'),
+    'Toshkent': ('toshkent', 'tashkent', 'toshken', 'toshket', 'tosh', 'tow', 'тошкент', 'ташкент', 'тошкен', 'тошкет', 'тўшкент', 'тош'),
     'Yunusobod': ('yunusobod', 'yunsobod', 'yunusobot', 'yunsobot', 'yunusabad',
                   'юнусобод', 'юнсобод', 'юнусобот', 'юнсобот', 'юнусабад'),
+    'Quva': ('quva', 'қува'),
+    'Oltiariq': ('oltiariq', 'олтиариқ'),
+    'Bo‘ka': ("bo'ka", 'buka', 'бўка', 'бука'),
     'Rishton': ('rishton', 'rishoton', 'риштон', 'риштан'),
     'Qo‘qon': ("qo'qon", 'qoqon', 'qoqan', 'қўқон', 'қоқон', 'коканд'),
     'Farg‘ona': ("farg'ona", 'fargona', 'фарғона', 'фаргона', 'фергана'),
@@ -790,7 +804,7 @@ ROUTE_PLACES = {
 ROUTE_ALIASES = {alias: name for name, aliases in ROUTE_PLACES.items() for alias in aliases}
 ROUTE_PLACE_RE = re.compile(
     r'(?<!\w)(?P<place>' + '|'.join(re.escape(alias) for alias in sorted(ROUTE_ALIASES, key=len, reverse=True))
-    + r')(?:\s*(?P<suffix>dan|ga|ka|дан|тан|га|ка))?(?!\w)'
+    + r')(?:\s*(?P<suffix>dan|ga|ka|qa|дан|тан|га|ка|қа))?(?!\w)'
 )
 ROUTE_SEPARATOR_RE = re.compile(r'[\s→➡➜➔↔\-–—>»/,|:]*')
 
@@ -803,7 +817,7 @@ def extract_route(text):
         name = ROUTE_ALIASES[match['place']]
         if match['suffix'] in ('dan', 'дан', 'тан') and source is None:
             source = name
-        elif match['suffix'] in ('ga', 'ka', 'га', 'ка') and destination is None:
+        elif match['suffix'] in ('ga', 'ka', 'qa', 'га', 'ка', 'қа') and destination is None:
             destination = name
     if source and destination and source != destination:
         return f'{source} → {destination}'
@@ -821,7 +835,160 @@ def extract_route(text):
     return None
 
 
-def format_announcement(text, chat_id, msg_id, chat_info, sender_info, post_author=None):
+# =================== E'LON MAZMUNI ===================
+# Ikkala yozuvga bir xil qoidalar qo'llanadi. Asl matn e'londa saqlanadi.
+INTENT_TRANSLATION = str.maketrans({
+    'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e', 'ё': 'yo',
+    'ж': 'j', 'з': 'z', 'и': 'i', 'й': 'y', 'к': 'k', 'л': 'l', 'м': 'm',
+    'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r', 'с': 's', 'т': 't', 'у': 'u',
+    'ф': 'f', 'х': 'x', 'ц': 'ts', 'ч': 'ch', 'ш': 'sh', 'э': 'e',
+    'ю': 'yu', 'я': 'ya', 'ў': 'o', 'қ': 'q', 'ғ': 'g', 'ҳ': 'h',
+    'ъ': None, 'ь': None, 'ı': 'i', 'ſ': 's',
+    **dict.fromkeys("'‘’ʻʼ´ʹ`\u0301\u0307\u200b\u200d\ufe0f\u20e3"),
+})
+
+
+SEPARATORS_RE = re.compile(r"[^a-z0-9?]+")
+
+
+def intent_text(text):
+    """Xabar va kalit iboralarni bir xil yozuvga keltiradi."""
+    lowered = text.lower()
+    if lowered.isascii():
+        lowered = lowered.replace("'", "").replace("\x60", "")
+    else:
+        lowered = lowered.translate(INTENT_TRANSLATION)
+    return SEPARATORS_RE.sub(' ', lowered.replace('?', ' ? ')).strip()
+
+
+# Bu fe'llar faqat manzil yoki yo'lovchi bilan birga so'rovni bildiradi.
+TRAVEL_WORDS = {'ketadi', 'ketvotti', 'ketvotdi', 'ketishadi', 'ketyapt'}
+REQUEST_KEYWORDS_RE = compile_keyword_pattern(
+    word for word in map(intent_text, KEYWORDS) if word and word not in TRAVEL_WORDS
+)
+INTENT_PLACE_RE = re.compile(
+    r"\b(?:(?:" + "|".join(re.escape(intent_text(place)) for place in ROUTE_ALIASES)
+    + r")(?: *[gkq]a| *[dt]an)?|(?:(?:shu|osha|bu|u) (?:y?er|yr|joy|tomon|yoq|manzil)|sh[eu]t)(?:[gkq]a|dan|da))\b"
+)
+COUNT = r"(?:[1-9]|bir|bi[rt]?ta|ikki|uch|tort|besh|olti) *(?:(?:ta|nafar) *)?"
+PERSON = r"(?:odam|kishi|kiwi|y[ou]lovchi|passajir|mijoz|ayol(?: *kishi)?|erkak|qiz(?: bola)?|bola)"
+CAR = r"(?:m[ao]sh[iy]?na|taxi|taksi)"
+NEED = r"(?:kerak?|ker[ei]k?|kerk|kk|zarur)"
+GROUP = rf"{COUNT}(?:ki(?:shi|chi|wi|s)(?:man|miz)|odammiz|y[ou]lovchimiz|miz)"
+TAKING = r"(?:ola(?:man|miz|mz)|olvola(?:man|miz|mz)|olinadi|olyapman|olayapman)"
+
+# Haydovchi "2 ta odam kam" deb yozishi mumkin. "Kamlar", "kamga" va
+# "kimga odam kam" esa bo'sh o'rin izlayotgan yo'lovchiga xos.
+DRIVER_OFFER_RE = re.compile(
+    r" (?:"
+    rf"(?<!kimga ){COUNT}(?:(?:{PERSON}|odamm|odan) *)?"
+    rf"(?:kam(?:man|miz|iz)?(?! (?:bolsa|bosa|mi|{CAR} ))|ka|yet(?:ish)?m(?:ayapti|ayabdi|aydi|edi)"
+    rf"|{NEED}|oli(?:sh|w)im kerak)"
+    rf"|(?=ol)(?<!taksi )(?<!taxi )(?<!mashina )(?<!moshina ){TAKING}"
+    r"|(?:har kuni )?qatnay(?:man|miz)"
+    rf"|(?:odam|kishi|y[ou]lovchi|passajir|mijoz) (?:{NEED}|qidiraman|bol?sa)"
+    r"|(?<!digan )(?:odam|y[ou]lovchi|passajir|mijoz) bormi"
+    r"|pochta bormi(?: \?)? [a-z]+ga (?:ketaman|ketamiz)"
+    rf"|(?:{CAR}|moshin) *{NEED} bol?sa"
+    r"|(?:olib|ob) *(?:ket|bor|kel)(?:aman|amiz|voman|vomiz)"
+    r"|(?:ketaman|ketamiz|boraman|boramiz) kim ketadi"
+    r"|(?:haydovchi|shofyor|shopyor|shopir|shafyor)man"
+    r"|yuraman|yuramiz|xizmatdamiz|xizmatdaman|bittasi kam|ker(?:ak|e)(?:mas| emas)"
+    r")\b"
+)
+
+# "Mashinada ayol bor" va "joy bor" kabi gaplar aniq so'rov ichida
+# kelganda ("kimda joy bor", "ayol bor mashina kerak") ham tekshiriladi.
+OFFER_CONTEXT_RE = re.compile(
+    r" (?:"
+    r"(?:joy|orin)(?:lar)?(?:im|imiz)? (?:bor|qoldi|bosh)"
+    rf"|{CAR} (?:bor|xizmat(?:i|lari)?)"
+    rf"|(?:{CAR}|salon)(?:m|im|si)?da (?:{COUNT})?{PERSON}(?:lar)? bor"
+    r"|(?:orqa(?: salon)?|oldi|bagaj) bosh(?! bolsin)"
+    r"|bosh (?:joy|orin)(?:lar)?(?:im|imiz)?(?=$| (?:bor|qoldi))"
+    rf"|{COUNT}(?:bosh )?(?:joy|orin)(?:lar)?(?= (?:tel|aloqa|yoz|[0-9]{{2}}))"
+    r"|uydan uyga|eshikdan eshikkacha|ketadiganlar yozsin"
+    r")\b(?! (?:mi|bolsa|bosa|\?))"
+)
+
+DIRECT_REQUEST_RE = re.compile(
+    r" (?:"
+    rf"(?:{CAR}|moshin|haydovchi|shopir|shofyor|joy|orin) *"
+    rf"(?:{NEED}|bor?mi|bor(?= mi\b| \?)|topiladimi|qidira(?:man|miz))"
+    r"|(?:olib|ob) *ket(?:(?:a *ol|ol|ov|ib qoy)?[aei]dig[ao]n(?:lar|la)?"
+    r"|(?:a *ol|ol)?asizmi|ing(?:lar)?|ilar?|ib qoying)"
+    rf"|(?:kimda|kimning {CAR}sida) (?:{COUNT})?(?:kishiga |bosh )?(?:joy|orin|mashina) bor"
+    r"|(?:joyi|joy|orin) (?:borlar?|bor (?:aka(?:lar)? )?bormi|bol?sa (?:olasizmi|yoz\w*))"
+    rf"|(?:{CAR}|salon)(?:ngiz|si)?da (?:{COUNT})?(?:ayol(?: kishi)?|qiz(?: bola)?) bor?mi"
+    r"|(?:ket|bor)moqchi(?:man|miz)"
+    r"|(?:tushirib|olib) (?:qoy|ket|bor)adigan odam bormi"
+    r")\b"
+)
+
+CUSTOMER_RE = re.compile(
+    r" (?:"
+    rf"(?:{PERSON}|opa|ona bola)(?:lar|im)? bor"
+    rf"|{GROUP}"
+    r"|(?:pochta|posilka|yuk|dori|hujjat)(?:ni|im)? "
+    rf"(?:bor|ketadi|(?:yubor|jonat)(?:aman|amiz|moqchi(?:man|miz)|ish(?:im|imiz)? {NEED}))"
+    rf"|(?:ket|bor)ish(?:im|imiz|i)? {NEED}"
+    r"|(?:bir|bitta) ozim ket(?:aman|moqchiman)"
+    rf"|(?:kim(?:lar)?|qaysi (?:aka(?:lar)?|{CAR})) (?:meni |sh[eu]tdan )?(?:(?:olib|ob) *)?"
+    r"(?:(?:ket|bor|yur|ol)(?:adi|oladi|a oladi|yapti|yabdi|ayapti)|yolga chiq\w+)"
+    r"|(?:ket|bor|yur)[aei]dig[ao]n(?:lar|la)? (?:bor?mi|bol?sa)"
+    rf"|{COUNT}(?:{PERSON} )?kam(?:lar(?:ga)?|la|ga| bol?sa)"
+    rf"|kimga (?:{COUNT})?{PERSON} kam"
+    r")\b"
+)
+
+FARE_RE = re.compile(r"\b(?:qancha(?:dan|ga|kan|ekan)?|nech(?:a|i|chi)(?:dan|ga)?|nech *pul)\b")
+FARE_SUBJECT_RE = re.compile(r"\b(?:yol *(?:kira(?:si)?|haqi|puli)|taksi|taxi|yolovchi)\b")
+RIDER_RE = re.compile(
+    rf"\b(?:{COUNT}(?:{PERSON}(?:man|miz)?|miz)|(?:sumka|chamadon|bagaj) bor|pochta {COUNT})\b"
+)
+TRAVEL_RE = re.compile(r"\b(?:ketvotti|ketvotdi|ketishadi|ketyapt\w*|(?:ket|bor)(?:aman|amiz|adi|moqchi))\b")
+DIRECTION_RE = re.compile(r"\b[a-z]{4,}(?:[gkq]a|dan)\b")
+
+
+# Raqamning o'zi yetarli emas. Uni mashina modeli, qatnov yoki tarif
+# bilan birga tekshiramiz. Mijoz aytgan narxni taklifdan ajratamiz.
+AD_DETAIL_RE = re.compile(
+    r" (?:cobalt|kobalt|ne[xk]si?ya|nexia|gentra|jentra|lacetti|lasetti|qatnov|\d+ *mingdan)\b"
+)
+PASSENGER_TERMS_RE = re.compile(
+    rf"\b(?:{GROUP}|{NEED}|bolsa yaxshi|(?:pochta|yuk|posilka) bor|(?:ber|tol[ae]y?|tol)"
+    r"(?:aman|amiz|man|miz)|kim (?:ol|ket|bor)\w*)\b"
+)
+
+
+def is_customer_request(text):
+    """Haydovchi taklifidan yo'lovchi yoki yuk egasining so'rovini ajratadi."""
+    if not text:
+        return False
+    # Birinchi so'z ham boshqa so'zlar kabi bo'sh joydan keyin boshlanadi.
+    message = ' ' + intent_text(text)
+    if DRIVER_OFFER_RE.search(message):
+        return False
+    if OFFER_CONTEXT_RE.search(message):
+        return bool(DIRECT_REQUEST_RE.search(message))
+    if AD_DETAIL_RE.search(message) and PHONE_RE.search(text):
+        return bool(DIRECT_REQUEST_RE.search(message) or PASSENGER_TERMS_RE.search(message))
+    if REQUEST_KEYWORDS_RE.search(message) or DIRECT_REQUEST_RE.search(message):
+        return True
+    if CUSTOMER_RE.search(message):
+        return True
+
+    # Yangi manzillarni ham yo'lovchi soni va yo'nalish qo'shimchasidan aniqlaymiz.
+    if RIDER_RE.search(message):
+        return bool(
+            TRAVEL_RE.search(message) or DIRECTION_RE.search(message) or INTENT_PLACE_RE.search(message)
+        )
+    if FARE_RE.search(message):
+        return bool(FARE_SUBJECT_RE.search(message) or INTENT_PLACE_RE.search(message))
+    return bool(TRAVEL_RE.search(message) and INTENT_PLACE_RE.search(message))
+
+
+def format_announcement(text, chat_id, msg_id, chat_info, sender_info, post_author=None, *, link_mode='mention'):
     profile_phone = normalize_profile_phone(sender_info.get('phone')) if sender_info else None
     phone = profile_phone
     if not phone:
@@ -831,17 +998,24 @@ def format_announcement(text, chat_id, msg_id, chat_info, sender_info, post_auth
                 break
     profile_url = None
     is_user = sender_info and sender_info.get('is_user')
+    user_id = sender_info.get('id') if is_user else None
+    if user_id is not None and user_id <= 0:
+        user_id = None
     username = sender_info.get('username') if is_user else None
     if sender_info:
         owner_display = escape(shorten(sender_info.get('display_name') or 'Фойдаланувчи', 100))
-        if username:
-            profile_url = f'https://t.me/{username}'
-        elif is_user and sender_info.get('id'):
-            profile_url = f"tg://user?id={sender_info['id']}"
-        elif is_user and profile_phone:
-            profile_url = f'https://t.me/{profile_phone}'
     else:
         owner_display = escape(shorten(post_author, 64)) if post_author else 'Аноним (гуруҳ номидан)'
+
+    if username:
+        profile_url = f'https://t.me/{username}'
+    elif user_id and link_mode == 'mention':
+        profile_url = f'tg://user?id={user_id}'
+    elif is_user and profile_phone and link_mode != 'plain':
+        profile_url = f'https://t.me/{profile_phone}'
+    elif user_id and link_mode == 'chat':
+        # Ayrim Telegram ilovalari ID orqali faqat tanish chatni ocha oladi.
+        profile_url = f'tg://openmessage?user_id={user_id}'
 
     if profile_url:
         owner_display = f'<a href="{escape(profile_url, quote=True)}">{owner_display}</a>'
@@ -849,16 +1023,20 @@ def format_announcement(text, chat_id, msg_id, chat_info, sender_info, post_auth
         '✅ <b>Янги заказ</b>',
         '',
         f'👤 <b>Мижоз:</b> {owner_display}',
+    ]
+    if user_id:
+        lines.append(f'🆔 <b>Мижоз ID:</b> <code>{user_id}</code>')
+    lines.extend([
         '',
         '📞 <b>Телефон:</b> ' + (escape(phone) if phone else 'Беркитилган'),
         '',
         '📝 <b>Матн:</b>',
         '',
         '<b>' + escape(shorten(text, MAX_BODY_UNITS)) + '</b>',
-    ]
+    ])
     if profile_url:
         lines.extend(['', f'👤 <a href="{escape(profile_url, quote=True)}">Мижоз личкаси</a>'])
-    elif not phone:
+    if not phone and (not profile_url or profile_url.startswith('tg://openmessage')):
         original_url = build_message_link(chat_id, chat_info.get('username'), msg_id)
         if original_url:
             lines.extend(['', f'📨 <a href="{escape(original_url, quote=True)}">Асл хабарга ўтиш</a>'])
@@ -876,31 +1054,43 @@ def input_user_from_peer(peer, sender_id):
     return None
 
 
+PROFILE_LOOKUP_ERRORS = (OSError, ValueError, TypeError, RuntimeError, KeyError, asyncio.TimeoutError, errors.RPCError)
+
+
+async def source_profile(event, sender_id):
+    input_chat = getattr(event, 'input_chat', None)
+    if input_chat is None:
+        chat = CHAT_CACHE.get(event.chat_id)
+        input_chat = chat.get('input_chat') if chat else None
+    if input_chat is None and hasattr(event, 'get_input_chat'):
+        try:
+            input_chat = await asyncio.wait_for(event.get_input_chat(), timeout=METADATA_TIMEOUT)
+        except PROFILE_LOOKUP_ERRORS as exc:
+            logger.debug('Manba chat olinmadi: %s: %s', event.chat_id, exc)
+    if input_chat is not None:
+        return InputUserFromMessage(input_chat, event.id, sender_id)
+    return None
+
+
+async def session_profile(sender_id):
+    try:
+        peer = await asyncio.wait_for(client.get_input_entity(PeerUser(sender_id)), timeout=METADATA_TIMEOUT)
+        return input_user_from_peer(peer, sender_id)
+    except PROFILE_LOOKUP_ERRORS as exc:
+        logger.debug('Mijoz profili olinmadi: %s: %s', sender_id, exc)
+        return None
+
+
 async def get_profile_input(event, sender_info):
-    """Username bo'lmasa, profilni Telegramdagi asl xabar orqali ham topish mumkin."""
+    """Avval xabarning o'zidagi profil yoki manba guruhdan foydalanamiz."""
     sender_id = sender_info['id']
     input_user = sender_info.get('input_user') or input_user_from_peer(
         getattr(event, 'input_sender', None), sender_id,
     )
     if input_user is not None:
         return input_user
-
-    input_chat = getattr(event, 'input_chat', None)
-    if input_chat is None and hasattr(event, 'get_input_chat'):
-        try:
-            input_chat = await asyncio.wait_for(event.get_input_chat(), timeout=METADATA_TIMEOUT)
-        except (OSError, ValueError, errors.RPCError) as exc:
-            logger.debug('Manba chat olinmadi: %s: %s', event.chat_id, exc)
-    if input_chat is not None:
-        return InputUserFromMessage(input_chat, event.id, sender_id)
-
-    # Hodisada manba chat bo'lmasa, Telethon sessiyasidagi profilni tekshiramiz.
-    try:
-        peer = await asyncio.wait_for(client.get_input_entity(PeerUser(sender_id)), timeout=METADATA_TIMEOUT)
-    except (OSError, ValueError, errors.RPCError) as exc:
-        logger.debug('Mijoz profili olinmadi: %s: %s', sender_id, exc)
-        return None
-    return input_user_from_peer(peer, sender_id)
+    source = await source_profile(event, sender_id)
+    return source or await session_profile(sender_id)
 
 
 def prepare_profile_mention(message_text, sender_id, input_user):
@@ -911,6 +1101,42 @@ def prepare_profile_mention(message_text, sender_id, input_user):
         if isinstance(entity, MessageEntityTextUrl) and entity.url == profile_url:
             entities[index] = InputMessageEntityMentionName(entity.offset, entity.length, input_user)
     return plain, {'parse_mode': None, 'formatting_entities': entities}
+
+
+async def profile_retries(event, sender, first, render):
+    """Faqat Telegram rad etgan manzilga boshqa profil usulini sinaymiz."""
+    sender_id = sender['id']
+    if first is None:
+        yield render(sender, 'plain'), {'parse_mode': 'html'}
+        return
+    if isinstance(first, InputUserFromMessage):
+        source = first
+        alternate = await session_profile(sender_id)
+    else:
+        source = await source_profile(event, sender_id)
+        alternate = source
+    if alternate is not None and alternate != first:
+        yield prepare_profile_mention(render(sender), sender_id, alternate)
+
+    # Min profilni manba xabari orqali yangilab, qaytgan ID ni tekshiramiz.
+    if source is not None:
+        try:
+            user = await asyncio.wait_for(client.get_entity(source), timeout=METADATA_TIMEOUT)
+        except PROFILE_LOOKUP_ERRORS as exc:
+            logger.debug('Manba profili yangilanmadi: %s: %s', sender_id, exc)
+        else:
+            if isinstance(user, User) and user.id == sender_id and not user.deleted:
+                sender = sender_info_from_entity(user, sender_id, sender)
+                SENDER_CACHE.put(sender_id, sender)
+                if sender['username']:
+                    yield render(sender), {'parse_mode': 'html'}
+                    return
+                refreshed = sender['input_user']
+                if refreshed is not None and refreshed not in (first, alternate):
+                    yield prepare_profile_mention(render(sender), sender_id, refreshed)
+
+    yield render(sender, 'chat'), {'parse_mode': 'html'}
+    yield render(sender, 'plain'), {'parse_mode': 'html'}
 
 
 async def send_announcement(entity, message_text, formatting, fallback):
@@ -929,14 +1155,14 @@ async def send_announcement(entity, message_text, formatting, fallback):
             await asyncio.sleep(exc.seconds)
         except (errors.EntityMentionUserInvalidError, errors.UserIdInvalidError,
                 errors.UserInvalidError, errors.MsgIdInvalidError, errors.EntityBoundsInvalidError,
-                errors.EntitiesTooLongError) as exc:
+                errors.EntitiesTooLongError, errors.UrlInvalidError) as exc:
             if fallback is None:
                 raise
-            # Manba xabari yoki mijoz havolasi yaroqsiz bo'lsa, zaxira aloqa yo'lidan foydalanamiz.
-            logger.debug('Zaxira havola bilan qayta yuborish: %s', type(exc).__name__)
-            message_text = fallback()
-            formatting = {'parse_mode': 'html'}
-            fallback = None
+            logger.debug('Profil havolasi rad etildi: %s', type(exc).__name__)
+            alternative = await anext(fallback, None)
+            if alternative is None:
+                raise
+            message_text, formatting = alternative
 
 
 async def observe_update(update):
@@ -956,7 +1182,7 @@ async def handler(event):
         return
 
     text = event.raw_text
-    if not matches_keywords(text):
+    if not is_customer_request(text):
         # Keyingi tahrirda e'lon paydo bo'lsa, xabar yana tekshiriladi.
         RECENT_MESSAGES.put(key, False)
         return
@@ -973,38 +1199,36 @@ async def handler(event):
         chat_info, sender_info = await asyncio.gather(get_chat_info(event), get_sender_info(event))
         post_author = getattr(event, 'post_author', None) or getattr(event.message, 'post_author', None)
 
-        def render(sender):
+        def render(sender, link_mode='mention'):
             return format_announcement(
-                text, event.chat_id, event.id, chat_info, sender, post_author,
+                text, event.chat_id, event.id, chat_info, sender, post_author, link_mode=link_mode,
             )
 
         formatting = {'parse_mode': 'html'}
-        fallback = None
-        if sender_info and sender_info.get('is_user') and not sender_info.get('username'):
-            try:
-                input_user = await get_profile_input(event, sender_info)
-            except (TypeError, RuntimeError) as exc:
-                logger.debug('Profil olinmadi: xabar=%s/%s, sabab=%s: %s',
-                               event.chat_id, event.id, type(exc).__name__, exc)
-                input_user = None
-            fallback = lambda: render({**sender_info, 'id': None})
-            if input_user is not None:
-                message_text, formatting = prepare_profile_mention(
-                    render(sender_info), sender_info['id'], input_user,
-                )
-            else:
-                message_text = fallback()
-                fallback = None
+        use_id = (sender_info and sender_info.get('is_user') and sender_info.get('id')
+                  and not sender_info.get('username'))
+        input_user = None
+        if use_id:
+            input_user = await get_profile_input(event, sender_info)
+        if input_user is not None:
+            message_text, formatting = prepare_profile_mention(
+                render(sender_info), sender_info['id'], input_user,
+            )
         else:
-            message_text = render(sender_info)
+            message_text = render(sender_info, 'chat')
+
+        # Har bir manzilning zaxira variantlari mustaqil, faqat rad etilsa ishlaydi.
+        async def deliver(entity):
+            fallback = profile_retries(event, sender_info, input_user, render) if use_id else None
+            await send_announcement(entity, message_text, formatting, fallback)
+
         # InputPeer oldindan topilgan: har e'londa manzilni SQLite'dan izlamaydi.
         targets = {
             tid: entity for tid, entity in TARGET_ENTITIES.items()
             if not SENT_TO.get((key, tid))
         }
         results = await asyncio.gather(*(
-            send_announcement(entity, message_text, formatting, fallback)
-            for entity in targets.values()
+            deliver(entity) for entity in targets.values()
         ), return_exceptions=True)
         for target_id, result in zip(targets, results):
             if isinstance(result, BaseException):
