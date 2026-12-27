@@ -427,7 +427,7 @@ KEYWORDS_YONALISH = [
     "toshkentdan oltiariqqa yo'lkira", "toshkentdan rishtonga yo'lkira", 'toshkentga necha pul',
     "toshkentga yo'l haqi", 'tunda toshkentga kim boradi', "uchko'prikka qancha",
     'yaypanga qancha', 'pustoy kerak', "qo'qonga qancha", "qo'qonga necha pul", "qo'qonga pustoy kerak",
-    'amirsoyga pustoy kerak', 'pustoy kerak amirsoyga',
+    'amirsoyga pustoy kerak', 'pustoy kerak amirsoyga', 'pustoy kerak amrsoyga', 'pustoy kerak bogdodga', 'pustoy kerak bugunga', 'pustoy kerak chirchiqqa',
 
     # Kirill
     'максим горкидан', 'максим горкийдан', 'максуим горкидан', 'чирчиқдан учкўприкка келади',
