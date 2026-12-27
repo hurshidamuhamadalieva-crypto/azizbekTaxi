@@ -6,10 +6,12 @@ import warnings
 from collections import Counter, OrderedDict, deque
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from html import escape
 from telethon import TelegramClient, errors, events, utils
 from telethon.extensions import html as telegram_html
 from telethon.tl.types import (
+    PeerChat, InputPeerChat, MessageEntityMentionName,
     Channel, Chat, User, PeerUser, InputUser, InputUserFromMessage, InputPeerUser,
     InputPeerUserFromMessage, InputPeerSelf, InputMessageEntityMentionName, MessageEntityTextUrl,
 )
@@ -849,6 +851,7 @@ INTENT_TRANSLATION = str.maketrans({
 
 
 SEPARATORS_RE = re.compile(r"[^a-z0-9?]+")
+PUNCTUATION_RE = re.compile(r"[^a-z0-9 ]")
 
 
 def intent_text(text):
@@ -858,38 +861,63 @@ def intent_text(text):
         lowered = lowered.replace("'", "").replace("\x60", "")
     else:
         lowered = lowered.translate(INTENT_TRANSLATION)
-    return SEPARATORS_RE.sub(' ', lowered.replace('?', ' ? ')).strip()
+    if PUNCTUATION_RE.search(lowered):
+        return SEPARATORS_RE.sub(" ", lowered.replace("?", " ? ")).strip()
+    return ' '.join(lowered.split()) if '  ' in lowered else lowered.strip()
 
 
 # Bu fe'llar faqat manzil yoki yo'lovchi bilan birga so'rovni bildiradi.
 TRAVEL_WORDS = {'ketadi', 'ketvotti', 'ketvotdi', 'ketishadi', 'ketyapt'}
-REQUEST_KEYWORDS_RE = compile_keyword_pattern(
+REQUEST_KEYWORDS_RE = re.compile(' ' + compile_keyword_pattern(
     word for word in map(intent_text, KEYWORDS) if word and word not in TRAVEL_WORDS
-)
+).pattern)
 INTENT_PLACE_RE = re.compile(
-    r"\b(?:(?:" + "|".join(re.escape(intent_text(place)) for place in ROUTE_ALIASES)
+    r" (?:(?:" + "|".join(re.escape(intent_text(place)) for place in ROUTE_ALIASES)
     + r")(?: *[gkq]a| *[dt]an)?|(?:(?:shu|osha|bu|u) (?:y?er|yr|joy|tomon|yoq|manzil)|sh[eu]t)(?:[gkq]a|dan|da))\b"
 )
-COUNT = r"(?:[1-9]|bir|bi[rt]?ta|ikki|uch|tort|besh|olti) *(?:(?:ta|nafar) *)?"
+COUNT = r"(?:[1-9]|bir|bi[rt]?ta|ikki|uch|tort|besh|olti|y?etti|sakkiz|toqqiz) *(?:(?:ta|nafar) *)?"
 PERSON = r"(?:odam|kishi|kiwi|y[ou]lovchi|passajir|mijoz|ayol(?: *kishi)?|erkak|qiz(?: bola)?|bola)"
 CAR = r"(?:m[ao]sh[iy]?na|taxi|taksi)"
 NEED = r"(?:kerak?|ker[ei]k?|kerk|kk|zarur)"
 GROUP = rf"{COUNT}(?:ki(?:shi|chi|wi|s)(?:man|miz)|odammiz|y[ou]lovchimiz|miz)"
-TAKING = r"(?:ola(?:man|miz|mz)|olvola(?:man|miz|mz)|olinadi|olyapman|olayapman)"
+TAKING = r"(?:ol(?:vol)?a(?:man|mn|miza?|mz)|olinadi|olyapman|olayapman)"
+
+
+def request_actions(keywords, subject):
+    """Ro'yxatdagi bir xil turdagi iboralardan so'rov shakllarini ajratadi."""
+    pattern = re.compile(rf"(?:{subject}) (.+)")
+    actions = set()
+    for keyword in keywords:
+        match = pattern.fullmatch(intent_text(keyword))
+        if match:
+            actions.add(match[1])
+    return compile_keyword_pattern(sorted(actions)).pattern if actions else r"(?!)"
+
+
+# Masalan, "1 kishi chiqmoqchi"dan "5 nafar yo'lovchi chiqmoqchi"ni,
+# "pochta olib kelasizmi"dan "posilka olib kelasizmi"ni ham taniymiz.
+RIDER_ACTION = request_actions(KEYWORDS_ODAM_BOR, COUNT + PERSON)
+CAR_ACTION = request_actions(KEYWORDS_MASHINA, CAR)
+PARCEL = r"(?:pochta|poshta|posilka|yuk|dori|hujjat|paket|qogoz)"
+PARCEL_ACTION = request_actions(KEYWORDS_POCHTA, PARCEL)
 
 # Haydovchi "2 ta odam kam" deb yozishi mumkin. "Kamlar", "kamga" va
 # "kimga odam kam" esa bo'sh o'rin izlayotgan yo'lovchiga xos.
 DRIVER_OFFER_RE = re.compile(
     r" (?:"
-    rf"(?<!kimga ){COUNT}(?:(?:{PERSON}|odamm|odan) *)?"
-    rf"(?:kam(?:man|miz|iz)?(?! (?:bolsa|bosa|mi|{CAR} ))|ka|yet(?:ish)?m(?:ayapti|ayabdi|aydi|edi)"
+    rf"(?<!kimga )(?<!kimda ){COUNT}(?:(?:{PERSON}|odam[mi]|odan) *)?"
+    rf"(?:ka+m(?:man|miz|iz)?(?! (?:bolsa|bosa|mi|joyga|{CAR} ))|ka|(?<=ta )km|yet(?:ish)?m(?:ayapti|ayabdi|aydi|edi)"
     rf"|{NEED}|oli(?:sh|w)im kerak)"
     rf"|(?=ol)(?<!taksi )(?<!taxi )(?<!mashina )(?<!moshina ){TAKING}"
-    r"|(?:har kuni )?qatnay(?:man|miz)"
-    rf"|(?:odam|kishi|y[ou]lovchi|passajir|mijoz) (?:{NEED}|qidiraman|bol?sa)"
+    r"|qatnay(?:man|miz)"
+    rf"|(?:odam|kishi|y[ou]lovchi|passajir|mijoz)(?:lar)? (?:{NEED}|qidir(?:aman|yapman|yapmiz)|bol?sa)"
+    r"|(?:odam|yuk|pochta) (?:bor )?bol?sa (?:tel|menga|tashab|yoz\w*)"
+    r"|(?<!olib )(?<!ob )(?:ket|bor)adiganlar (?:tel(?:efon)?|yozing\w*|chiqing\w*)"
     r"|(?<!digan )(?:odam|y[ou]lovchi|passajir|mijoz) bormi"
     r"|pochta bormi(?: \?)? [a-z]+ga (?:ketaman|ketamiz)"
-    rf"|(?:{CAR}|moshin) *{NEED} bol?sa"
+    rf"|kimga (?:{CAR}|moshin|joy|kobalt|cobalt|shofyor|shopir) {NEED}"
+    rf"|kimga {NEED} (?:{CAR}|joy)"
+    rf"|(?:{CAR}|moshin|joy|shofyor) *{NEED}(?:mi|lar| (?:b[ou]l?sa|bolganlar|kimga))"
     r"|(?:olib|ob) *(?:ket|bor|kel)(?:aman|amiz|voman|vomiz)"
     r"|(?:ketaman|ketamiz|boraman|boramiz) kim ketadi"
     r"|(?:haydovchi|shofyor|shopyor|shopir|shafyor)man"
@@ -901,23 +929,25 @@ DRIVER_OFFER_RE = re.compile(
 # kelganda ("kimda joy bor", "ayol bor mashina kerak") ham tekshiriladi.
 OFFER_CONTEXT_RE = re.compile(
     r" (?:"
-    r"(?:joy|orin)(?:lar)?(?:im|imiz)? (?:bor|qoldi|bosh)"
+    r"(?:joy|orin|orn)(?:lar)?(?:im|imiz)? (?:bor|qoldi|bosh|mavjud|qopti)"
+    r"|qolgani bosh"
     rf"|{CAR} (?:bor|xizmat(?:i|lari)?)"
     rf"|(?:{CAR}|salon)(?:m|im|si)?da (?:{COUNT})?{PERSON}(?:lar)? bor"
     r"|(?:orqa(?: salon)?|oldi|bagaj) bosh(?! bolsin)"
     r"|bosh (?:joy|orin)(?:lar)?(?:im|imiz)?(?=$| (?:bor|qoldi))"
     rf"|{COUNT}(?:bosh )?(?:joy|orin)(?:lar)?(?= (?:tel|aloqa|yoz|[0-9]{{2}}))"
-    r"|uydan uyga|eshikdan eshikkacha|ketadiganlar yozsin"
+    r"|uydan uyga|eshikdan eshikkacha|(?<!olib )(?<!ob )ketadiganlar yozsin"
     r")\b(?! (?:mi|bolsa|bosa|\?))"
 )
 
 DIRECT_REQUEST_RE = re.compile(
     r" (?:"
-    rf"(?:{CAR}|moshin|haydovchi|shopir|shofyor|joy|orin) *"
+    rf"(?:{CAR}|moshin|haydovchi|shopir|shofyor|joy(?:iz|ingiz)?|orin) *"
     rf"(?:{NEED}|bor?mi|bor(?= mi\b| \?)|topiladimi|qidira(?:man|miz))"
-    r"|(?:olib|ob) *ket(?:(?:a *ol|ol|ov|ib qoy)?[aei]dig[ao]n(?:lar|la)?"
-    r"|(?:a *ol|ol)?asizmi|ing(?:lar)?|ilar?|ib qoying)"
-    rf"|(?:kimda|kimning {CAR}sida) (?:{COUNT})?(?:kishiga |bosh )?(?:joy|orin|mashina) bor"
+    r"|(?:olib|ob) *(?:ket|bor)(?:(?:a *ol|ol|ov|ib qoy)?[aei]dig[ao]n(?:lar|la)?"
+    r"|(?:a *ol|ol|ib qoya ol)?asiz(?:lar)?mi|ing(?:lar)?|ilar?|ib qoying)"
+    rf"|(?:kimda|kimni(?:ng)? {CAR}sida|qaysi akada|qay biringizda) "
+    rf"(?:{COUNT})?(?:kishiga |bosh |oldi )?(?:joy|orin|mashina) (?:bor|bosh|qoldi)"
     r"|(?:joyi|joy|orin) (?:borlar?|bor (?:aka(?:lar)? )?bormi|bol?sa (?:olasizmi|yoz\w*))"
     rf"|(?:{CAR}|salon)(?:ngiz|si)?da (?:{COUNT})?(?:ayol(?: kishi)?|qiz(?: bola)?) bor?mi"
     r"|(?:ket|bor)moqchi(?:man|miz)"
@@ -928,26 +958,54 @@ DIRECT_REQUEST_RE = re.compile(
 CUSTOMER_RE = re.compile(
     r" (?:"
     rf"(?:{PERSON}|opa|ona bola)(?:lar|im)? bor"
-    rf"|{GROUP}"
-    r"|(?:pochta|posilka|yuk|dori|hujjat)(?:ni|im)? "
-    rf"(?:bor|ketadi|(?:yubor|jonat)(?:aman|amiz|moqchi(?:man|miz)|ish(?:im|imiz)? {NEED}))"
-    rf"|(?:ket|bor)ish(?:im|imiz|i)? {NEED}"
+    rf"|{GROUP}|y[ou]lovchim bor"
+    rf"|{COUNT}{PERSON}(?:ga joy|lik joy| {RIDER_ACTION})"
+    rf"|{CAR}(?:ni)? (?:{CAR_ACTION}|topish kerak|qidiryapmiz|chaqirmoqchimiz)"
+    rf"|{PARCEL}(?:lar)?(?:im)?(?:ni)? "
+    rf"(?:{PARCEL_ACTION}|bor|ketadi|(?:yubor|jonat)(?:aman|amiz|moqchi(?:man|miz)|ish(?:im|imiz)? {NEED}))"
+    rf"|(?:ket|bor|yolga chiq)ish(?:im|imiz|i)? {NEED}"
     r"|(?:bir|bitta) ozim ket(?:aman|moqchiman)"
-    rf"|(?:kim(?:lar)?|qaysi (?:aka(?:lar)?|{CAR})) (?:meni |sh[eu]tdan )?(?:(?:olib|ob) *)?"
-    r"(?:(?:ket|bor|yur|ol)(?:adi|oladi|a oladi|yapti|yabdi|ayapti)|yolga chiq\w+)"
-    r"|(?:ket|bor|yur)[aei]dig[ao]n(?:lar|la)? (?:bor?mi|bol?sa)"
+    rf"|(?:kim(?:lar)?|qaysi (?:aka(?:lar)?|{CAR})) (?:meni |sh[eu]tdan |qachon |hozir |bugun )?(?:(?:olib|ob) *)?"
+    r"(?:(?:ket|bor|yur|ol|chiq|jona)(?:adi|oladi|a oladi|yapti|yabdi|ayapti|ydi|votti)|yolga chiq\w+)"
+    r"|(?:ket|bor|yur)(?:[aei]dig[ao]n|votgan)(?:lar|la)? (?:bor?mi|bol?sa)"
     rf"|{COUNT}(?:{PERSON} )?kam(?:lar(?:ga)?|la|ga| bol?sa)"
-    rf"|kimga (?:{COUNT})?{PERSON} kam"
+    rf"|kim[gd]a (?:{COUNT}(?:{PERSON} )?|{PERSON} )kam"
     r")\b"
 )
 
-FARE_RE = re.compile(r"\b(?:qancha(?:dan|ga|kan|ekan)?|nech(?:a|i|chi)(?:dan|ga)?|nech *pul)\b")
-FARE_SUBJECT_RE = re.compile(r"\b(?:yol *(?:kira(?:si)?|haqi|puli)|taksi|taxi|yolovchi)\b")
+FARE_RE = re.compile(r" (?:qancha(?:dan|ga|kan|ekan)?|nech(?:a|i|chi)(?:dan|ga)?|nech *pul(?:ga)?)\b")
+FARE_SUBJECT_RE = re.compile(r" (?:yol *(?:kira(?:si)?|haqi|puli)|taksi|taxi|yolovchi)\b")
 RIDER_RE = re.compile(
-    rf"\b(?:{COUNT}(?:{PERSON}(?:man|miz)?|miz)|(?:sumka|chamadon|bagaj) bor|pochta {COUNT})\b"
+    rf" (?:{COUNT}(?:{PERSON}(?:man|miz)?|miz)|(?:sumka|chamadon|bagaj) bor|pochta {COUNT})\b"
 )
-TRAVEL_RE = re.compile(r"\b(?:ketvotti|ketvotdi|ketishadi|ketyapt\w*|(?:ket|bor)(?:aman|amiz|adi|moqchi))\b")
-DIRECTION_RE = re.compile(r"\b[a-z]{4,}(?:[gkq]a|dan)\b")
+TRAVEL_RE = re.compile(r" (?:ketvotti|ketvotdi|ketishadi|ketyapt\w*|(?:ket|bor)(?:aman|amiz|adi|moqchi))\b")
+
+# Guruh botlarining xizmat xabarlari va reklama chaqiriqlari.
+COMMUNITY = r"(?:guru[hx]|grupp?a?|kanal|chat|bot)(?:i?miz|i|lar)?"
+ADD_MEMBER = r"[qk][ou](?:sh|w)(?:i(?:n|l|sh)\w*|ib (?:keyin |song )?(?:yoz|yubor|taklif)\w*|gan(?:lar|ingiz|siz)\w*|dingiz|ma\w*|sangiz\w*)?"
+PROMOTION_RE = re.compile(
+    r" (?:"
+    rf"{COMMUNITY}(?:ga|da|dan|ni)? (?:(?!(?:{CAR}ga|yozdim|yozganman) )[a-z0-9]+ ){{0,7}}"
+    rf"(?:{ADD_MEMBER}|taklif (?:qil|et)\w*|kiriting|kiring|oting|otish uchun|marhamat|start bos\w*|kuzatib boring\w*)"
+    r"|bot(?:imiz)?ni ishga tushir\w*|xabaringiz ochirildi|yozish uchun ruxsat yoq"
+    r"|(?:odam|kishi|azo|dost)\w* [qk][ou]sh(?:dingiz|ganingiz|ishingiz|magun\w*)"
+    rf"|(?:yozish|xabar yuborish) uchun (?:[a-z0-9]+ ){{0,8}}(?:{ADD_MEMBER}|taklif qil\w*)"
+    r"|(?:qoshdingiz|qoshganingiz|qoshildi) [0-9]+ [0-9]+"
+    r"|(?:obuna|azo) (?:bol|bol?(?:ing\w*|ish\w*|mag\w*))|dostlaringizni taklif qil\w*"
+    r"|(?:havola|link)\w* (?:orqali royxat\w*|bos\w*)|ilova\w* (?:yuklab ol\w*|ornating\w*)"
+    r"|bepul reklama|reklama$|reklama (?:uchun|boyicha|ber\w*|joyla\w*|narx\w*|xizmat\w*|qilish|va hamkorlik)"
+    r"|(?:bizga|(?:bot|ilova) orqali) buyurtma (?:bering\w*|qiling\w*)|promo *kod\w*|(?:aksiya|buyurtmaga) (?:[a-z0-9]+ ){0,4}chegirma"
+    r"|(?:kuniga|oyiga) (?:[a-z0-9]+ ){0,5}daromad|pul ishla(?:ng\w*|shni|sh uchun)"
+    r"|onlayn pul ishlash|oson pul top\w*|pul tikib yut\w*"
+    r"|ishga (?:taklif|qabul) (?:qil\w*|et\w*)|sovrinli tanlov\w*|sovrin yutib ol\w*"
+    r"|podpishi\w* (?:na |na nash )?kanal|podpisatsya na kanal|dobav\w* \d+ chelovek"
+    r")\b"
+)
+
+# "Guruhga" va "kanaldan" kabi so'zlar manzil sifatida hisoblanmaydi.
+DIRECTION_RE = re.compile(
+    rf" (?!(?:{COMMUNITY}|ish|havola|link|telegram)(?:ga|dan)\b)[a-z]{{4,}}(?:[gkq]a|dan)\b"
+)
 
 
 # Raqamning o'zi yetarli emas. Uni mashina modeli, qatnov yoki tarif
@@ -956,11 +1014,23 @@ AD_DETAIL_RE = re.compile(
     r" (?:cobalt|kobalt|ne[xk]si?ya|nexia|gentra|jentra|lacetti|lasetti|qatnov|\d+ *mingdan)\b"
 )
 PASSENGER_TERMS_RE = re.compile(
-    rf"\b(?:{GROUP}|{NEED}|bolsa yaxshi|(?:pochta|yuk|posilka) bor|(?:ber|tol[ae]y?|tol)"
+    rf" (?:{GROUP}|{NEED}|bolsa yaxshi|(?:pochta|yuk|posilka) bor|(?:ber|tol[ae]y?|tol)"
     r"(?:aman|amiz|man|miz)|kim (?:ol|ket|bor)\w*)\b"
 )
 
 
+# Ko'p xabarlarda taklif yoki reklama belgisi uchramaydi. Ularda pastdagi
+# uchta batafsil tekshiruvni o'tkazib yuborish uchun so'z boshlarini izlaymiz.
+OFFER_OR_PROMO_RE = re.compile(" " + compile_keyword_pattern("""
+    orin orn oldi orqa bagaj mosh mash taksi taxi salon bosh uydan eshikdan qolgani yozsin
+    cob kob nex nek gent jent lacet laset qatnov
+    guruh gurux grup chat bot kanal qosh kosh kush qush uchun obuna azo dostlar havola link ilova
+    reklama promo aksiya buyurtma kuniga oyiga pul ishga sovrin podpi dobav xabaringiz
+""".split()).pattern)
+
+
+# Bir xil matn qayta kelsa, faqat saralash natijasi qayta ishlatiladi.
+@lru_cache(maxsize=512)
 def is_customer_request(text):
     """Haydovchi taklifidan yo'lovchi yoki yuk egasining so'rovini ajratadi."""
     if not text:
@@ -969,19 +1039,26 @@ def is_customer_request(text):
     message = ' ' + intent_text(text)
     if DRIVER_OFFER_RE.search(message):
         return False
-    if OFFER_CONTEXT_RE.search(message):
-        return bool(DIRECT_REQUEST_RE.search(message))
-    if AD_DETAIL_RE.search(message) and PHONE_RE.search(text):
-        return bool(DIRECT_REQUEST_RE.search(message) or PASSENGER_TERMS_RE.search(message))
-    if REQUEST_KEYWORDS_RE.search(message) or DIRECT_REQUEST_RE.search(message):
+    check_offer = 'joy' in message or 'mingdan' in message or OFFER_OR_PROMO_RE.search(message)
+    if check_offer:
+        if PROMOTION_RE.search(message):
+            return False
+        if DIRECT_REQUEST_RE.search(message):
+            return True
+        if OFFER_CONTEXT_RE.search(message):
+            return False
+        if AD_DETAIL_RE.search(message) and PHONE_RE.search(text):
+            return bool(PASSENGER_TERMS_RE.search(message))
+    if REQUEST_KEYWORDS_RE.search(message):
         return True
-    if CUSTOMER_RE.search(message):
+    if CUSTOMER_RE.search(message) or (not check_offer and DIRECT_REQUEST_RE.search(message)):
         return True
 
     # Yangi manzillarni ham yo'lovchi soni va yo'nalish qo'shimchasidan aniqlaymiz.
     if RIDER_RE.search(message):
         return bool(
-            TRAVEL_RE.search(message) or DIRECTION_RE.search(message) or INTENT_PLACE_RE.search(message)
+            TRAVEL_RE.search(message) or INTENT_PLACE_RE.search(message)
+            or (DIRECTION_RE.search(message) and not message.endswith((' keldi', ' ketdi', ' bordi')))
         )
     if FARE_RE.search(message):
         return bool(FARE_SUBJECT_RE.search(message) or INTENT_PLACE_RE.search(message))
@@ -1062,6 +1139,10 @@ async def source_profile(event, sender_id):
     if input_chat is None:
         chat = CHAT_CACHE.get(event.chat_id)
         input_chat = chat.get('input_chat') if chat else None
+    if input_chat is None:
+        chat_id, peer_type = utils.resolve_id(event.chat_id)
+        if peer_type is PeerChat:
+            input_chat = InputPeerChat(chat_id)
     if input_chat is None and hasattr(event, 'get_input_chat'):
         try:
             input_chat = await asyncio.wait_for(event.get_input_chat(), timeout=METADATA_TIMEOUT)
@@ -1090,7 +1171,32 @@ async def get_profile_input(event, sender_info):
     if input_user is not None:
         return input_user
     source = await source_profile(event, sender_id)
-    return source or await session_profile(sender_id)
+    if source is not None:
+        return source
+    if not hasattr(event, 'get_input_sender'):
+        return await session_profile(sender_id)
+
+    async def event_profile():
+        try:
+            peer = await asyncio.wait_for(event.get_input_sender(), timeout=METADATA_TIMEOUT)
+            return input_user_from_peer(peer, sender_id)
+        except PROFILE_LOOKUP_ERRORS as exc:
+            logger.debug('Xabar muallifi olinmadi: %s: %s', sender_id, exc)
+            return None
+
+    # Ikkala yo'l ham faqat manba chat va muallif ma'lumoti yetishmaganda kerak.
+    lookups = [asyncio.create_task(event_profile()), asyncio.create_task(session_profile(sender_id))]
+    try:
+        for result in asyncio.as_completed(lookups):
+            user = await result
+            if user is not None:
+                return user
+        return None
+    finally:
+        for task in lookups:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*lookups, return_exceptions=True)
 
 
 def prepare_profile_mention(message_text, sender_id, input_user):
@@ -1139,13 +1245,65 @@ async def profile_retries(event, sender, first, render):
     yield render(sender, 'plain'), {'parse_mode': 'html'}
 
 
+PROFILE_LINK_ERRORS = (
+    errors.EntityMentionUserInvalidError, errors.UserIdInvalidError, errors.UserInvalidError,
+    errors.MsgIdInvalidError, errors.EntityBoundsInvalidError, errors.EntitiesTooLongError,
+    errors.UrlInvalidError,
+)
+PROFILE_EDIT_ERRORS = PROFILE_LINK_ERRORS + (errors.MessageNotModifiedError,)
+
+
+def missing_profile_mention(sent, formatting):
+    """Telegram qaytargan xabarning aynan «Мижоз личкаси» qatorini tekshiradi."""
+    if not isinstance(getattr(sent, 'id', None), int):
+        return None
+    entities = formatting.get('formatting_entities', ())
+    expected = next((e for e in reversed(entities) if isinstance(e, InputMessageEntityMentionName)), None)
+    if expected is None or not hasattr(expected.user_id, 'user_id'):
+        return None
+    for item in sent.entities or ():
+        if (isinstance(item, MessageEntityMentionName) and item.user_id == expected.user_id.user_id
+                and item.offset == expected.offset and item.length == expected.length):
+            return None
+    return expected
+
+
+async def restore_profile_mention(entity, sent, text, formatting, missing, fallback):
+    """Qabul qilingan e'lonni takror jo'natmay, faqat o'zini tahrirlaydi."""
+    # Ismdagi belgi saqlangan bo'lsa, foydalanuvchi endi qabul qiluvchi
+    # guruhning o'z xabarida ham mavjud. Shu manbani ishlatish mumkin.
+    user_id = missing.user_id.user_id
+    user = missing.user_id
+    if any(isinstance(item, MessageEntityMentionName) and item.user_id == user_id
+           for item in sent.entities or ()):
+        user = InputUserFromMessage(entity, sent.id, user_id)
+
+    # Ism va pastki havoladan faqat pastki havolani belgilab ko'ramiz.
+    entities = [item for item in formatting['formatting_entities']
+                if not isinstance(item, InputMessageEntityMentionName)]
+    entities.append(InputMessageEntityMentionName(missing.offset, missing.length, user))
+    formatting = {'parse_mode': None, 'formatting_entities': entities}
+    while True:
+        try:
+            edited = await client.edit_message(entity, sent.id, text, **formatting, link_preview=False)
+        except PROFILE_EDIT_ERRORS as exc:
+            logger.debug('Profil tahriri rad etildi: %s', type(exc).__name__)
+        else:
+            if missing_profile_mention(edited, formatting) is None:
+                return
+        option = await anext(fallback, None)
+        if option is None:
+            return
+        text, formatting = option
+
+
 async def send_announcement(entity, message_text, formatting, fallback):
     # Faqat Telegram rad etgan so'rovni qayta yuboramiz.
     waited = False
     while True:
         try:
-            await client.send_message(entity, message_text, **formatting, link_preview=False)
-            return
+            sent = await client.send_message(entity, message_text, **formatting, link_preview=False)
+            break
         except (errors.FloodWaitError, errors.FloodPremiumWaitError, errors.SlowModeWaitError) as exc:
             # Telethon qisqa kutishlarni o'zi bajaradi. Uzoq kutishdan keyin bir marta urinib ko'ramiz.
             if waited:
@@ -1153,9 +1311,7 @@ async def send_announcement(entity, message_text, formatting, fallback):
             waited = True
             logger.debug('Yuborish kechiktirildi: %s, kutish=%s s', type(exc).__name__, exc.seconds)
             await asyncio.sleep(exc.seconds)
-        except (errors.EntityMentionUserInvalidError, errors.UserIdInvalidError,
-                errors.UserInvalidError, errors.MsgIdInvalidError, errors.EntityBoundsInvalidError,
-                errors.EntitiesTooLongError, errors.UrlInvalidError) as exc:
+        except PROFILE_LINK_ERRORS as exc:
             if fallback is None:
                 raise
             logger.debug('Profil havolasi rad etildi: %s', type(exc).__name__)
@@ -1163,6 +1319,16 @@ async def send_announcement(entity, message_text, formatting, fallback):
             if alternative is None:
                 raise
             message_text, formatting = alternative
+
+    # Yuborish muvaffaqiyatli bo'ldi. Havolani tuzatishdagi xato e'lonni
+    # qaytadan yuborishga olib kelmasligi kerak.
+    if fallback is not None:
+        try:
+            missing = missing_profile_mention(sent, formatting)
+            if missing is not None:
+                await restore_profile_mention(entity, sent, message_text, formatting, missing, fallback)
+        except Exception:
+            logger.debug('Mijoz havolasini yangilab bo‘lmadi', exc_info=True)
 
 
 async def observe_update(update):
