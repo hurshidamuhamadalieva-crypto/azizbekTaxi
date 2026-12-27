@@ -2,7 +2,7 @@ import re
 import time
 import asyncio
 import logging
-from collections import Counter, OrderedDict
+from collections import Counter, OrderedDict, deque
 from contextlib import suppress
 from html import escape
 from random import randint
@@ -105,6 +105,59 @@ KEYWORDS_ODAM_BOR = [
     'toshketga 1kishi', 'towga 1kishi', 'towga 2kishi', 'towga 3kishi', 'towga 4kishi',
     'uchkoprikda 1kishi', 'uchkoprikdan 1kishi', 'uchta odam bor', 'yangiqorgondan 1kishi',
     'yangiyuldan 1 kishi', 'zangiotadan 1 kishi',
+    '1 kishi chiqadi', '1 ta ayol bor', '1 ta joy kerak', "1 ta yo'lovchi bor",
+    '2 kishi chiqadi', '2 kishi ketmoqchi', '2 ta joy kerak', "2 ta yo'lovchi bor",
+    'bir kishi ketmoqchi', 'bitta joy bormi', "bitta yo'lovchi bor", 'ikki kishimiz',
+    'ikkita joy bormi', 'oilaviy ketmoqchimiz', "oldi bo'sh bo'lsin", 'oldi joy kerak',
+    'oldidan joy kerak', 'ona bola bor', 'orqadan joy kerak', 'uch kishimiz',
+    '1 kishi chiqmoqchi', "1 kishi yo'lga chiqadi", '1 kishiga joy', '1 odam ketmoqchi',
+    '1 ta erkak bor', '1 ta kishi bor', '1ta kishi bor', '2 kishi chiqmoqchi', '2 kishiga joy',
+    '2 odam ketmoqchi', '2 ta ayol bor', '2 ta kishi bor', '2 ta odam chiqadi', '2ta kishi bor',
+    '3 ta kishi bor', '3ta kishi bor', '4 ta kishi bor', '4ta kishi bor', '5 kishi bor',
+    '5kishi bor', 'ayol kishi ketmoqchi', 'bir kishi bor', 'bir kishilik joy',
+    "bir o'zim ketaman", 'bir odam chiqadi', "bir yo'lovchi bor", 'bitta ayol bor',
+    'bitta joy kerak', 'bogdoddan 1 kishi', 'bogdoddan 2kishi', 'bogdoddan 3 kishi',
+    'bogdodga 1kishi', 'bogdodga 2 kishi', 'bogdodga 3kishi', 'bolali ayol bor',
+    'bolam bilan ketaman', 'chirchiqdan 2kishi', 'chirchiqdan 3 kishi',
+    'chirchiqdan rishtonga bir ayol', 'chirchiqqa 1 kishi', 'chirchiqqa 2kishi',
+    "farg'onadan 1 kishi", "farg'onadan 2 kishi", "farg'onadan 2kishi", "farg'onadan 3 kishi",
+    "farg'onadan 4kishi", "farg'onadan oltiariqqa 2 ta odam",
+    "farg'onadan toshkentga 2 ta odam", 'fargonadan 1 kishi', 'fargonadan 2 kishi',
+    'fargonadan 2kishi', 'fargonadan 3 kishi', 'fargonadan 4kishi', 'fargonaga 1 kishi',
+    'fargonaga 3 kishi', 'fargonaga 4kishi', 'gazalkentdan 1 kishi', 'gazalkentdan 2 kishi',
+    'ikki ayol bor', 'ikki kishi bor', 'ikkita joy kerak', 'ikkovimiz ketamiz',
+    "marg'ilondan 1 kishi", "marg'ilondan 2kishi", "marg'ilondan 3 kishi",
+    "marg'ilondan 4kishi", "marg'ilondan rishtonga bitta odam",
+    "marg'ilondan toshkentga ikki kishi", "marg'ilonga 1 kishi", "marg'ilonga 1kishi",
+    "marg'ilonga 2 kishi", "marg'ilonga 2kishi", "marg'ilonga 3 kishi", "marg'ilonga 4kishi",
+    'margilondan 1kishi', 'margilondan 2 kishi', 'margilondan 3kishi', 'margilondan 4 kishi',
+    'margilonga 1 kishi', 'margilonga 1kishi', 'margilonga 2 kishi', 'margilonga 2kishi',
+    'margilonga 3kishi', 'margilonga 4 kishi', 'oldi joy bormi', 'oldidan joy bormi',
+    'oltiariqdan 1 kishi', 'oltiariqdan 2kishi', 'oltiariqdan 3 kishi', 'oltiariqdan 4kishi',
+    "oltiariqdan farg'onaga bitta odam", 'oltiariqdan toshkentga bir kishi',
+    'oltiariqga 1 kishi', 'oltiariqga 1kishi', 'oltiariqga 2 kishi', 'oltiariqga 2kishi',
+    'oltiariqga 3 kishi', 'oltiariqga 4kishi', 'oltiariqqa 1 kishi', 'oltiariqqa 1kishi',
+    'oltiariqqa 2 kishi', 'oltiariqqa 2kishi', 'oltiariqqa 3kishi', 'oltiariqqa 4 kishi',
+    'orqadan joy bormi', 'qibraydan 1kishi', 'qibraydan 2 kishi',
+    "qibraydan farg'onaga 2 ta odam", 'quvadan 1 kishi', 'quvadan 2kishi', 'quvadan 3 kishi',
+    'quvaga 1 kishi', 'quvaga 2kishi', 'quvaga 3 kishi', 'rishtondan 1kishi',
+    'rishtondan 2 kishi', 'rishtondan 3kishi', 'rishtondan 4 kishi',
+    "rishtondan marg'ilonga 1 ta odam", 'rishtondan toshkentga bitta odam', 'rishtonga 2 kishi',
+    'rishtonga 3 kishi', 'rishtonga 4 kishi', "to'rt kishi bor", 'toshkentdan 1 kishi',
+    'toshkentdan 2kishi', 'toshkentdan 3 kishi', 'toshkentdan 4kishi',
+    "toshkentdan farg'onaga bir kishi", "toshkentdan marg'ilonga bitta odam",
+    'toshkentdan oltiariqqa 1 ta odam', 'toshkentdan rishtonga 2 ta odam',
+    "toshkentdan uchko'prikka bir kishi", 'toshkentdan yaypanga bir kishi',
+    'toshkentga 2 kishi', 'toshkentga 3 kishi', 'toshkentga 4 kishi', 'uch kishi bor',
+    "uchko'prikdan 1 kishi", "uchko'prikdan 2kishi", "uchko'prikdan 3 kishi",
+    "uchko'prikka 1kishi", "uchko'prikka 2 kishi", "uchko'prikka 3kishi",
+    'uchkoprikdan 1 kishi', 'uchkoprikdan 2kishi', 'uchkoprikdan 3 kishi',
+    'uchkoprikka 1 kishi', 'uchkoprikka 2kishi', 'uchkoprikka 3 kishi', 'uchovimiz ketamiz',
+    'yangiqorgonga 1 kishi', 'yangiqorgonga 2kishi', 'yangiyoldan 1kishi',
+    'yangiyoldan 2 kishi', 'yaypandan 1kishi', 'yaypandan 2 kishi', 'yaypandan 3kishi',
+    'yaypandan toshkentga 2 ta odam', 'yaypanga 1kishi', 'yaypanga 2 kishi', 'yaypanga 3kishi',
+    'yunusoboddan 1 kishi', 'yunusoboddan 2kishi', 'yunusoboddan oltiariqqa bitta odam',
+    'yunusobodga 1kishi', 'yunusobodga 2 kishi',
 
     # Kirill
     '1 киши бор', '1 киши бор еди', '1 киши бор екан', '1 киши екан', '1 киши ҳозирга экан',
@@ -152,6 +205,59 @@ KEYWORDS_ODAM_BOR = [
     'қибрайдан 1 киши', 'қиз бола бор', 'қоқонга 1киши', 'қоқонга одам бор',
     'қоқондан одам бор', 'қўқонга 1киши', 'қўқонга одам бор', 'қўқондан одам бор',
     'ҳозирга 1 киши бор экан', 'ҳозирга бир одам бор',
+    '1 киши чиқади', '1 киши экан', '1 та аёл бор', '1 та жой керак', '1 та йўловчи бор',
+    '1киши экан', '2 киши кетмоқчи', '2 киши чиқади', '2 киши экан', '2 та жой керак',
+    '2 та йўловчи бор', '2киши экан', '3 киши экан', '3киши экан', '4киши экан',
+    'андижондан 5киши бор', 'андижондан қоқонга 5 киши бор', 'бир киши кетмоқчи',
+    'битта жой борми', 'битта йўловчи бор', 'икки кишимиз', 'иккита жой борми',
+    'оилавий кетмоқчимиз', 'олди бўш бўлсин', 'олди жой керак', 'олдидан жой керак',
+    'она бола бор', 'орқадан жой керак', 'ришотондан 1киши', 'риштонда битаа одам',
+    'тошга 1киши', 'тошга 2киши', 'тошга 3киши', 'тошга 4киши', 'уч кишимиз',
+    'фаргонага 2 киши', 'қоқонга 5 киши бор экан', 'қоқонга 6 киши бор экан',
+    'қоқонга 7 киши бор экан', 'қоқонга 8 киши бор экан',
+    '1 киши йўлга чиқади', '1 киши чиқмоқчи', '1 кишига жой', '1 одам кетмоқчи',
+    '1 та еркак бор', '1 та киши бор', '1та киши бор', '2 киши чиқмоқчи', '2 кишига жой',
+    '2 одам кетмоқчи', '2 та аёл бор', '2 та киши бор', '2 та одам чиқади', '2та киши бор',
+    '3 та киши бор', '3та киши бор', '4 та киши бор', '4та киши бор', '5 киши бор', '5киши бор',
+    'аёл киши кетмоқчи', 'бир йўловчи бор', 'бир киши бор', 'бир кишилик жой',
+    'бир одам чиқади', 'бир ўзим кетаман', 'битта аёл бор', 'битта жой керак', 'богдодга 1киши',
+    'богдодга 2 киши', 'богдодга 3киши', 'богдоддан 1 киши', 'богдоддан 2киши',
+    'богдоддан 3 киши', 'болали аёл бор', 'болам билан кетаман', 'газалкентдан 1 киши',
+    'газалкентдан 2 киши', 'икки аёл бор', 'икки киши бор', 'иккита жой керак',
+    'икковимиз кетамиз', 'маргилонга 1 киши', 'маргилонга 1киши', 'маргилонга 2 киши',
+    'маргилонга 2киши', 'маргилонга 3киши', 'маргилонга 4 киши', 'маргилондан 1киши',
+    'маргилондан 2 киши', 'маргилондан 3киши', 'маргилондан 4 киши', 'марғилонга 1 киши',
+    'марғилонга 1киши', 'марғилонга 2 киши', 'марғилонга 2киши', 'марғилонга 3 киши',
+    'марғилонга 4киши', 'марғилондан 1 киши', 'марғилондан 2киши', 'марғилондан 3 киши',
+    'марғилондан 4киши', 'марғилондан риштонга битта одам', 'марғилондан тошкентга икки киши',
+    'олди жой борми', 'олдидан жой борми', 'олтиариқга 1 киши', 'олтиариқга 1киши',
+    'олтиариқга 2 киши', 'олтиариқга 2киши', 'олтиариқга 3 киши', 'олтиариқга 4киши',
+    'олтиариқдан 1 киши', 'олтиариқдан 2киши', 'олтиариқдан 3 киши', 'олтиариқдан 4киши',
+    'олтиариқдан тошкентга бир киши', 'олтиариқдан фарғонага битта одам', 'олтиариққа 1 киши',
+    'олтиариққа 1киши', 'олтиариққа 2 киши', 'олтиариққа 2киши', 'олтиариққа 3киши',
+    'олтиариққа 4 киши', 'орқадан жой борми', 'риштонга 2 киши', 'риштонга 3 киши',
+    'риштонга 4 киши', 'риштондан 1киши', 'риштондан 2 киши', 'риштондан 3киши',
+    'риштондан 4 киши', 'риштондан марғилонга 1 та одам', 'риштондан тошкентга битта одам',
+    'тошкентга 2 киши', 'тошкентга 3 киши', 'тошкентга 4 киши', 'тошкентдан 1 киши',
+    'тошкентдан 2киши', 'тошкентдан 3 киши', 'тошкентдан 4киши',
+    'тошкентдан марғилонга битта одам', 'тошкентдан олтиариққа 1 та одам',
+    'тошкентдан риштонга 2 та одам', 'тошкентдан учкўприкка бир киши',
+    'тошкентдан фарғонага бир киши', 'тошкентдан яйпанга бир киши', 'тўрт киши бор',
+    'уч киши бор', 'учкоприкдан 1 киши', 'учкоприкдан 2киши', 'учкоприкдан 3 киши',
+    'учкоприкка 1 киши', 'учкоприкка 2киши', 'учкоприкка 3 киши', 'учкўприкдан 1 киши',
+    'учкўприкдан 2киши', 'учкўприкдан 3 киши', 'учкўприкка 1киши', 'учкўприкка 2 киши',
+    'учкўприкка 3киши', 'учовимиз кетамиз', 'фаргонага 1 киши', 'фаргонага 3 киши',
+    'фаргонага 4киши', 'фаргонадан 1 киши', 'фаргонадан 2 киши', 'фаргонадан 2киши',
+    'фаргонадан 3 киши', 'фаргонадан 4киши', 'фарғонадан 1 киши', 'фарғонадан 2 киши',
+    'фарғонадан 2киши', 'фарғонадан 3 киши', 'фарғонадан 4киши',
+    'фарғонадан олтиариққа 2 та одам', 'фарғонадан тошкентга 2 та одам', 'чирчиқдан 2киши',
+    'чирчиқдан 3 киши', 'чирчиқдан риштонга бир аёл', 'чирчиққа 1 киши', 'чирчиққа 2киши',
+    'юнусободга 1киши', 'юнусободга 2 киши', 'юнусободдан 1 киши', 'юнусободдан 2киши',
+    'юнусободдан олтиариққа битта одам', 'яйпанга 1киши', 'яйпанга 2 киши', 'яйпанга 3киши',
+    'яйпандан 1киши', 'яйпандан 2 киши', 'яйпандан 3киши', 'яйпандан тошкентга 2 та одам',
+    'янгиёлдан 1киши', 'янгиёлдан 2 киши', 'янгиқоргонга 1 киши', 'янгиқоргонга 2киши',
+    'қибрайдан 1киши', 'қибрайдан 2 киши', 'қибрайдан фарғонага 2 та одам', 'қувага 1 киши',
+    'қувага 2киши', 'қувага 3 киши', 'қувадан 1 киши', 'қувадан 2киши', 'қувадан 3 киши',
 
     # Aralash yozuv
     '1 киwи бор еди', '1 киwи бор екан', '2 киwи бор еди', '2 киwи бор екан', '2 киwимиз',
@@ -183,6 +289,18 @@ KEYWORDS_MASHINA = [
     'srochni yuradigan taxi kerak', 'tom bagaj kerak', "toshkentdan farg'onaga mashina kerak",
     "toshkentdan farg'onaga mashina kerek", 'toshkentdan fargonaga moshina kere',
     'toshkentdan pustoy mashina kerak', 'yengil mashina kerak', 'yetboradigan mashina bormi',
+    'haydovchi kerak', 'mashina kk', 'mashina qidiryapman', 'moshin kerak', 'moshina kk',
+    'shofyor kerak', 'taksi bormi', 'taksi kerak', 'taksi kk', 'yakka ketishga mashina',
+    "7 o'rinli mashina", 'ayol haydovchi izlayapman', 'bagajga joy kerak',
+    'bagaji katta mashina', 'bagajli taksi', 'haydovchi bormi', 'haydovchi topiladimi',
+    "hozir jo'naydigan mashina", 'konditsionerli mashina', 'mashina izlaymiz',
+    "mashina jo'naydimi", 'mashina topiladimi', 'mashina yubora olasizmi',
+    'mashinadan joy kerak', 'moshin bormi', 'moshina bormi', 'moshina qidiryapman',
+    'moshina topiladimi', 'moshna kerak', 'moshna kerk', 'oilaviy safarga mashina',
+    'shafyor kerak', 'shofyor bormi', 'shopir bormi', 'taksi chaqirib bering',
+    'taksi chaqirmoqchiman', 'taksi izlayapman', 'taksi kere', 'taksi kutyapman',
+    'taksi qidiryapman', 'taksi topiladimi', 'taksidan joy kerak', 'taksiga joy kerak',
+    "yo'lda joy bormi", "yolg'iz ketishga taksi",
 
     # Kirill
     '1киши аёл кишили машина керак', 'акалар срочно тошкенга мошина кере тел кворилар!!!',
@@ -197,6 +315,19 @@ KEYWORDS_MASHINA = [
     'тошкентдан фаргонага мошина кере', 'тошкентдан фарғонага машина керак',
     'тошкентдан фарғонага машина керек', 'фарғонага тошкентдан мошина керак',
     'фарғонага тошкенттан мошина кк', 'шопир керак',
+    'ассалому алайкум шопир кк', 'машина кк', 'машина қидиряпман', 'мошин керак', 'мошина кк',
+    'такси борми', 'такси керак', 'такси кк', 'том багаж керак', 'шофёр керак',
+    'якка кетишга машина', 'қоқонга мошина бор', 'қоқонга мошина борми', 'қоқонга мошина кк',
+    'қоқонга мошина топаман', 'қуқонга мошин кк', 'қуқонга мошина бор', 'қуқонга мошина борми',
+    'қуқонга мошина топаман', 'ҳайдовчи керак', 'ҳозирга юрадиган мошина борми',
+    '7 ўринли машина', 'аёл ҳайдовчи излаяпман', 'багажга жой керак', 'багажи катта машина',
+    'багажли такси', 'йўлда жой борми', 'кондитсионерли машина', 'машина жўнайдими',
+    'машина излаймиз', 'машина топиладими', 'машина юбора оласизми', 'машинадан жой керак',
+    'мошин борми', 'мошина борми', 'мошина топиладими', 'мошина қидиряпман', 'мошна керак',
+    'мошна керк', 'оилавий сафарга машина', 'такси излаяпман', 'такси кере', 'такси кутяпман',
+    'такси топиладими', 'такси чақириб беринг', 'такси чақирмоқчиман', 'такси қидиряпман',
+    'таксига жой керак', 'таксидан жой керак', 'шафёр керак', 'шопир борми', 'шофёр борми',
+    'ёлғиз кетишга такси', 'ҳайдовчи борми', 'ҳайдовчи топиладими', 'ҳозир жўнайдиган машина',
 
     # Aralash yozuv
     'машina кераа', 'машина керeк',
@@ -213,12 +344,35 @@ KEYWORDS_POCHTA = [
     'dastafka bor', 'dastavka bor', 'dostavka bor', "farg'ona pochta bor", 'pochta bor',
     'pochta bor ekan', 'pochta borakan', 'pochta borekan', 'pochta bormi', 'pochta kerak',
     'pochta ketadi', 'pochta olib ketadi', 'poshta bor', 'yuk bor',
+    'dostavka kerak', "pochta jo'nataman", 'pochta olasizmi', 'pochta olib boradigan',
+    'pochta yuboraman', 'posilka bor', "yuk jo'natish kerak", 'yuk olib ketish kerak',
+    'dastavka kerak', 'dori olib kelish kerak', 'dori yuborish kerak', "hujjat jo'nataman",
+    'hujjat olib borish kerak', 'hujjat yuborish kerak', 'kichkina posilka yuboraman',
+    "pochta jo'natish kerak", "pochta jo'natmoqchiman", 'pochta oladigan mashina',
+    'pochta oladiganlar bormi', 'pochta olib berasizmi', 'pochta olib borasizmi',
+    'pochta olib borish kerak', 'pochta olib kelasizmi', 'pochta olib kelish kerak',
+    'pochta tashiydigan', 'pochta topshirish kerak', 'pochta yuborish kerak',
+    'pochta yubormoqchiman', "posilka jo'nataman", "posilka jo'natish kerak",
+    'posilka olib borish kerak', 'yuk olasizmi', 'yuk olib borish kerak',
+    'yuk olib kelish kerak', 'yuk tashish kerak', 'yuk tashiydigan mashina', 'yuk yuboraman',
+    'yuk yuborish kerak',
 
     # Kirill
     'багажга юк бор', 'даставка бор', 'дастафка', 'дастафка бор', 'доставка бор', 'почта бор',
     'почта борми', 'почта керак', 'почта кетади', 'почта олиб кет', 'почта олиб кетади',
     'пошта бор', 'пучта бор', 'риштонга почта бор', 'риштондан почта бор',
     'тошкентга почта бор', 'тошкентдан почта бор', 'юк бор',
+    'бочта бор эди', 'доставка керак', 'посилка бор', 'почта жўнатаман', 'почта оласизми',
+    'почта олиб борадиган', 'почта юбораман', 'юк жўнатиш керак', 'юк олиб кетиш керак',
+    'даставка керак', 'дори олиб келиш керак', 'дори юбориш керак', 'кичкина посилка юбораман',
+    'посилка жўнатаман', 'посилка жўнатиш керак', 'посилка олиб бориш керак',
+    'почта жўнатиш керак', 'почта жўнатмоқчиман', 'почта оладиган машина',
+    'почта оладиганлар борми', 'почта олиб берасизми', 'почта олиб борасизми',
+    'почта олиб бориш керак', 'почта олиб келасизми', 'почта олиб келиш керак',
+    'почта ташийдиган', 'почта топшириш керак', 'почта юбориш керак', 'почта юбормоқчиман',
+    'юк оласизми', 'юк олиб бориш керак', 'юк олиб келиш керак', 'юк ташийдиган машина',
+    'юк ташиш керак', 'юк юбораман', 'юк юбориш керак', 'ҳужжат жўнатаман',
+    'ҳужжат олиб бориш керак', 'ҳужжат юбориш керак',
 
     # Aralash yozuv
     'доставкa бор', 'доставкa керак',
@@ -234,6 +388,9 @@ KEYWORDS_KETISH = [
     'yuradiganla bormi', 'yuradiganlar bormi', 'yurayotganla bomi',
     'yurayotganla bormi', 'yurayotganlar bomi', 'yurayotganlar bormi', 'yurediganla bormi',
     'yurediganlar bomi', 'yurediganlar bormi',
+    "farg'onaga ketayapman", 'ketayotgan mashina', "kim jo'nayapti", 'kim ketayapti',
+    'kim olib keta oladi', 'rishtonga ketmoqchimiz', 'toshkentga ketishimiz kerak',
+    'toshkentga ketmoqchiman',
 
     # Kirill
     'багдодга кетиши керак', 'бағдодга кетиши керак', 'кетади', 'кетвотди', 'кетвотти',
@@ -242,6 +399,9 @@ KEYWORDS_KETISH = [
     'фаргонага ким юрябди', 'фарғонага ким юряпти', 'юрадиганла борми', 'юрадиганлар борми',
     'юраётганла боми', 'юраётганла борми', 'юраётганлар боми', 'юраётганлар борми',
     'юредиганла борми', 'юредиганлар боми', 'юредиганлар борми', 'ўзимиздан ким бор',
+    'андижонга ким олади', 'андижондан ким олади', 'кетаётган машина', 'ким жўнаяпти',
+    'ким кетаяпти', 'ким олади', 'ким олиб кета олади', 'риштонга кетмоқчимиз',
+    'тошкентга кетишимиз керак', 'тошкентга кетмоқчиман', 'фарғонага кетаяпман',
 
     # Aralash yozuv
     'юредигaнла борми', 'юредигaнлар боми', 'юредигaнлар борми',
@@ -253,10 +413,37 @@ KEYWORDS_YONALISH = [
     'chichiqdan 1 ayol bor uchkuprikka keladi', "chirchiqdan uchko'prikka keladi",
     'maksim gorkidan', 'maksim gorkiydan', 'maksuim gorkidan', 'maxim gorkiydan',
     'toshkendan margilonga qanchekan',
+    'andijonga qancha', "farg'onaga qancha", "marg'ilonga qancha", "qo'qonga qancha",
+    'rishtondan toshkentga necha pul', 'rishtonga qancha', "toshkentdan farg'onaga necha pul",
+    "toshkentdan qo'qonga necha pul", 'toshkentdan rishtonga necha pul', 'toshkentga qancha',
+    "bog'dodga qancha", 'bugun oltiariqqa kim boradi', "ertaga marg'ilonga kim boradi",
+    'ertalab toshkentga kim boradi', "farg'onadan toshkentga yo'lkira", "farg'onaga necha pul",
+    "farg'onaga yo'l haqi", "hozir farg'onaga kim boradi", 'kechga rishtonga kim boradi',
+    "marg'ilondan toshkentga yo'lkira", "marg'ilonga necha pul", "marg'ilonga yo'l haqi",
+    "oltiariqdan toshkentga yo'lkira", 'oltiariqga qancha', 'oltiariqqa necha pul',
+    'oltiariqqa qancha', 'quvaga qancha', "rishtondan toshkentga yo'lkira",
+    'rishtonga necha pul', "rishtonga yo'l haqi", "toshkentdan marg'ilonga yo'lkira",
+    "toshkentdan oltiariqqa yo'lkira", "toshkentdan rishtonga yo'lkira", 'toshkentga necha pul',
+    "toshkentga yo'l haqi", 'tunda toshkentga kim boradi', "uchko'prikka qancha",
+    'yaypanga qancha',
 
     # Kirill
     'максим горкидан', 'максим горкийдан', 'максуим горкидан', 'чирчиқдан учкўприкка келади',
     'чичиқдан 1 аёл бор учкуприкка келади',
+    'андижонга қанча', 'марғилонга қанча', 'риштонга қанча', 'риштондан тошкентга неча пул',
+    'тошкендан маргилонга қанчекан', 'тошкентга қанча', 'тошкентдан риштонга неча пул',
+    'тошкентдан фарғонага неча пул', 'тошкентдан қўқонга неча пул', 'фарғонага қанча',
+    'қўқонга қанча',
+    'боғдодга қанча', 'бугун олтиариққа ким боради', 'кечга риштонга ким боради',
+    'марғилонга йўл ҳақи', 'марғилонга неча пул', 'марғилондан тошкентга йўлкира',
+    'олтиариқга қанча', 'олтиариқдан тошкентга йўлкира', 'олтиариққа неча пул',
+    'олтиариққа қанча', 'риштонга йўл ҳақи', 'риштонга неча пул', 'риштондан тошкентга йўлкира',
+    'тошкентга йўл ҳақи', 'тошкентга неча пул', 'тошкентдан марғилонга йўлкира',
+    'тошкентдан олтиариққа йўлкира', 'тошкентдан риштонга йўлкира',
+    'тунда тошкентга ким боради', 'учкўприкка қанча', 'фарғонага йўл ҳақи',
+    'фарғонага неча пул', 'фарғонадан тошкентга йўлкира', 'эртага марғилонга ким боради',
+    'эрталаб тошкентга ким боради', 'яйпанга қанча', 'қувага қанча',
+    'ҳозир фарғонага ким боради',
 ]
 
 # Boshqa iboralar
@@ -429,6 +616,7 @@ TARGET_ENTITIES = {}
 SKIPPED_CHATS = frozenset(SKIP_CHAT_IDS) | frozenset(TARGET_CHAT_IDS)
 MONITORED_CHAT_IDS = set()
 FLOW_COUNTS = Counter()
+LAST_ERRORS = deque(maxlen=2)
 DELIVERY_READY = None
 
 
@@ -718,13 +906,29 @@ def prepare_profile_mention(message_text, sender_id, input_user):
 
 
 async def send_announcement(entity, message_text, formatting, fallback):
-    try:
-        await client.send_message(entity, message_text, **formatting, link_preview=False)
-    except (errors.EntityMentionUserInvalidError, errors.UserIdInvalidError, errors.UserInvalidError):
-        if fallback is None:
-            raise
-        # Telegram profilni rad etsa, faqat shu manzilga zaxira havola bilan yuboramiz.
-        await client.send_message(entity, fallback(), parse_mode='html', link_preview=False)
+    # Faqat Telegram rad etgan so'rovni qayta yuboramiz.
+    waited = False
+    while True:
+        try:
+            await client.send_message(entity, message_text, **formatting, link_preview=False)
+            return
+        except (errors.FloodWaitError, errors.FloodPremiumWaitError, errors.SlowModeWaitError) as exc:
+            # Telethon qisqa kutishlarni o'zi bajaradi. Uzoq kutishdan keyin bir marta urinib ko'ramiz.
+            if waited:
+                raise
+            waited = True
+            logger.warning('Yuborish kechiktirildi: %s, kutish=%s s', type(exc).__name__, exc.seconds)
+            await asyncio.sleep(exc.seconds)
+        except (errors.EntityMentionUserInvalidError, errors.UserIdInvalidError,
+                errors.UserInvalidError, errors.MsgIdInvalidError, errors.EntityBoundsInvalidError,
+                errors.EntitiesTooLongError) as exc:
+            if fallback is None:
+                raise
+            # Manba xabari yoki mijoz havolasi yaroqsiz bo'lsa, zaxira aloqa yo'lidan foydalanamiz.
+            logger.warning('Zaxira havola bilan qayta yuborish: %s', type(exc).__name__)
+            message_text = fallback()
+            formatting = {'parse_mode': 'html'}
+            fallback = None
 
 
 async def observe_update(update):
@@ -761,7 +965,12 @@ async def handler(event):
         formatting = {'parse_mode': 'html'}
         fallback = None
         if sender_info and sender_info.get('is_user') and not sender_info.get('username'):
-            input_user = await get_profile_input(event, sender_info)
+            try:
+                input_user = await get_profile_input(event, sender_info)
+            except (TypeError, RuntimeError) as exc:
+                logger.warning('Profil olinmadi: xabar=%s/%s, sabab=%s: %s',
+                               event.chat_id, event.id, type(exc).__name__, exc)
+                input_user = None
             fallback = lambda: render({**sender_info, 'id': None})
             if input_user is not None:
                 message_text, formatting = prepare_profile_mention(
@@ -780,15 +989,18 @@ async def handler(event):
         for target_id, result in zip(TARGET_ENTITIES, results):
             if isinstance(result, Exception):
                 FLOW_COUNTS['errors'] += 1
-                logger.error('E’lon yuborilmadi: manzil=%s, xabar=%s/%s: %s',
-                             target_id, event.chat_id, event.id, result)
+                LAST_ERRORS.append(f'yuborish:{type(result).__name__}')
+                logger.error('E’lon yuborilmadi: manzil=%s, xabar=%s/%s, sabab=%s: %s',
+                             target_id, event.chat_id, event.id, type(result).__name__, result)
             else:
                 FLOW_COUNTS['sent'] += 1
         # Har e'londa konsolga yozish katta oqimda ortiqcha I/O qiladi.
         logger.debug('E’lon qayta ishlandi: %s/%s', event.chat_id, event.id)
-    except Exception:
+    except Exception as exc:
         FLOW_COUNTS['errors'] += 1
-        logger.exception('E’lonni qayta ishlashda xatolik: %s/%s', event.chat_id, event.id)
+        LAST_ERRORS.append(f'qayta_ishlash:{type(exc).__name__}')
+        logger.exception('E’lonni qayta ishlashda xatolik: %s/%s, sabab=%s',
+                         event.chat_id, event.id, type(exc).__name__)
 
 
 # =================== START ===================
@@ -819,10 +1031,11 @@ async def request_update_sync():
 def log_flow_status():
     logger.info(
         'Oqim: update=%s, xabar=%s, guruh_xabari=%s, chetlatilgan=%s, '
-        'mos=%s, yuborilgan=%s, xato=%s; nazorat=%s ta guruh/kanal',
+        'mos=%s, yuborilgan=%s, xato=%s; nazorat=%s ta guruh/kanal%s',
         FLOW_COUNTS['updates'], FLOW_COUNTS['messages'], FLOW_COUNTS['group_messages'],
         FLOW_COUNTS['skipped'], FLOW_COUNTS['matched'], FLOW_COUNTS['sent'],
         FLOW_COUNTS['errors'], len(MONITORED_CHAT_IDS),
+        '; oxirgi_xatolar=' + ', '.join(LAST_ERRORS) if LAST_ERRORS else '',
     )
 
 
@@ -844,10 +1057,12 @@ async def main():
     client = TelegramClient(
         'taxi_session', api_id, api_hash,
         sequential_updates=False, receive_updates=True, auto_reconnect=True,
+        raise_last_call_error=True,
     )
     DELIVERY_READY = asyncio.Event()
     TARGET_ENTITIES.clear()
     FLOW_COUNTS.clear()
+    LAST_ERRORS.clear()
     # Tinglovchilar ulanishdan avval qo'shiladi: start paytidagi xabar ham yo'qolmaydi.
     client.add_event_handler(observe_update, events.Raw())
     client.add_event_handler(handler, events.NewMessage())
