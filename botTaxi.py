@@ -265,7 +265,9 @@ KEYWORDS_ODAM_BOR = [
     'тоwга 1киши', 'тоwга 2киши', 'тоwга 3киши', 'тоwга 4киши',
     'тошкентдан 1 киwи беринг деган', 'тошкентдан 1 киwи беринг деганга',
     'тошкентдан 2 киwи беринг деганга', 'тошкентдан 3 киwи беринг деганга',
-    'тошкентдан 4 киwи беринг деганга',
+    'тошкентдан 4 киwи беринг деганга', "Taxi kerak Farg'ona ga", "Taxi kerak Farg'ona ga 1 kishi", "Taxi kerak Farg'ona ga 2 kishi",   
+    "Taxi kerak Farg'ona ga 3 kishi", "Taxi kerak Farg'ona ga 4 kishi", "Taxi kerak Farg'ona ga 5 kishi", "Taxi kerak Farg'ona ga 6 kishi", "Taxi kerak Farg'ona ga 7 kishi", "Taxi kerak Farg'ona ga 8 kishi", 
+    "Odam borl",
 ]
 
 # Mashina, haydovchi va bagaj
