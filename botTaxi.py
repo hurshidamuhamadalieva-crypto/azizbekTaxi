@@ -1,18 +1,12 @@
 import re
 import time
 import asyncio
-import logging
-import warnings
-from collections import Counter, OrderedDict, deque
-from contextlib import suppress
-from datetime import datetime, timedelta, timezone
+from telethon import TelegramClient, events
 from html import escape
-from telethon import TelegramClient, errors, events, utils
 from telethon.extensions import html as telegram_html
 from telethon.tl.types import (
-    PeerChat, InputPeerChat, MessageEntityMentionName,
-    Channel, Chat, User, PeerUser, InputUser, InputUserFromMessage, InputPeerUser,
-    InputPeerUserFromMessage, InputPeerSelf, InputMessageEntityMentionName, MessageEntityTextUrl,
+    Channel, Chat, User, InputUser, InputUserFromMessage, InputPeerUser,
+    InputPeerUserFromMessage, InputMessageEntityMentionName, MessageEntityTextUrl,
 )
 
 # =================== TELEGRAM API ===================
@@ -22,9 +16,12 @@ api_hash = 'a662de3b974b00a0d10861bdc138aaba'
 # sequential_updates=False -> Telethon bir nechta kelgan xabarni ketma-ket emas,
 # balki bir vaqtda (parallel) qayta ishlaydi. Bu botni sezilarli tezlashtiradi,
 # chunki guruhlar ko'p bo'lganda xabarlar navbatda kutib turmaydi.
-# Import/test paytida sessiya ochilmaydi; ulanish faqat main() ichida.
-client = None
-logger = logging.getLogger(__name__)
+client = TelegramClient(
+    'taxi_session',
+    api_id,
+    api_hash,
+    sequential_updates=False,
+)
 
 # =================== SKIP CHAT ID ===================
 # Ushbu guruh/kanallardagi xabarlar hech qachon tekshirilmaydi.
@@ -39,9 +36,6 @@ TARGET_CHAT_IDS = [
 ]
 
 # =================== KALIT SO'ZLAR (LOTIN + KIRILL) ===================
-# Iboralarni kichik harflarda, bitta bo'shliq bilan yozing.
-# Filtr katta harflar, ortiqcha bo'shliqlar va turli apostroflarni o'zi hisobga oladi.
-# Aralash yozuvdagi iboralar lotin va kirill harflari birga ishlatilgan xabarlar uchun.
 
 # Yo'lovchilar, odam soni va joy so'rovlari
 KEYWORDS_ODAM_BOR = [
@@ -483,48 +477,7 @@ KEYWORDS = list(dict.fromkeys(
     KEYWORDS_BOSHQA
 ))
 
-WHITESPACE_RE = re.compile(r'\s+')
-APOSTROPHES = str.maketrans({
-    **{char: "'" for char in '‘’ʻʼ`ʹ'},
-    # Python re.IGNORECASE tan oladigan maxsus lotin harflari.
-    'İ': 'i', 'ı': 'i', 'ſ': 's',
-})
-
-
-def normalize_filter_text(text):
-    return WHITESPACE_RE.sub(' ', text.translate(APOSTROPHES).lower()).strip()
-
-
-def compile_keyword_pattern(keywords):
-    """Bir xil boshlanuvchi iboralarni bitta regex shoxiga birlashtiradi.
-
-    Faqat mos kelishi tekshiriladi, shuning uchun qisqa ibora topilsa uning
-    uzunroq variantlarini yana tekshirishga ehtiyoj yo'q.
-    """
-    root = {}
-    for keyword in keywords:
-        node = root
-        for char in normalize_filter_text(keyword):
-            node = node.setdefault(char, {})
-        node[None] = True
-
-    def render(node):
-        if None in node:
-            return ''
-        branches = [re.escape(char) + render(child) for char, child in node.items()]
-        if len(branches) == 1:
-            return branches[0]
-        return '(?:' + '|'.join(branches) + ')'
-
-    # Matn bir marta kichik harfga o'tadi; har shoxda IGNORECASE ishlamaydi.
-    return re.compile(render(root))
-
-
-KEYWORDS_RE = compile_keyword_pattern(KEYWORDS)
-
-
-def matches_keywords(text):
-    return bool(text and KEYWORDS_RE.search(normalize_filter_text(text)))
+KEYWORDS_RE = re.compile("|".join(re.escape(k) for k in KEYWORDS), re.IGNORECASE)
 
 # =================== TELEFON REGEX ===================
 PHONE_RE = re.compile(
@@ -557,206 +510,87 @@ def normalize_profile_phone(raw):
 
 
 def get_username(user):
-    """Foydalanuvchi username'ini qaytaradi.
-
-    Telegram endi bitta akkauntda bir nechta username bo'lishiga ruxsat beradi.
-    Bunday hollarda eski `.username` maydoni bo'sh (None) bo'lib qolishi mumkin,
-    lekin haqiqiy username `.usernames` ro'yxatida turadi. Aynan shu sabab
-    ba'zida username bor bo'lsa ham bot uni "Berkitilgan" deb ko'rsatgan.
-    """
-    uname = getattr(user, 'username', None)
-    if uname:
-        return uname
-    usernames = getattr(user, 'usernames', None)
-    if usernames:
-        for u in usernames:
-            if getattr(u, 'active', False) and getattr(u, 'username', None):
-                return u.username
-    return None
+    """Faqat faol username orqali profil havolasini tuzamiz."""
+    primary = (getattr(user, 'username', None) or '').strip().lstrip('@')
+    aliases = getattr(user, 'usernames', None) or ()
+    if primary and not any(u.username == primary and not getattr(u, 'active', True) for u in aliases):
+        return primary
+    return next((u.username for u in aliases if getattr(u, 'active', True) and u.username), None)
 
 
-def build_message_link(chat_id, chat_username, msg_id):
-    """Xabarga to'g'ridan-to'g'ri o'tadigan havolani tuzadi.
-
-    - Ochiq (username'li) guruh/kanal bo'lsa -> https://t.me/username/msg_id
-    - Yopiq (username'siz) super-guruh/kanal bo'lsa -> https://t.me/c/ID/msg_id
-      (bu havola faqat shu guruh a'zosi bo'lgan akkauntlarda ochiladi)
-    - Oddiy (eski turdagi) guruhlarda xabarga to'g'ridan-to'g'ri havola bo'lmaydi.
-    """
-    if chat_username:
-        return f"https://t.me/{chat_username}/{msg_id}"
-    chat_id_str = str(chat_id)
-    if chat_id_str.startswith('-100'):
-        internal_id = chat_id_str[4:]
-        return f"https://t.me/c/{internal_id}/{msg_id}"
-    return None
-
-
-# =================== KESH VA METADATA ===================
-CACHE_TTL = 1800
-MAX_SENDER_CACHE = 8000
-MAX_CHAT_CACHE = 4000
-METADATA_TIMEOUT = 0.35  # Kam uchraydigan tarmoq so'rovi e'lonni ushlab qolmasin.
-MAX_BODY_UNITS = 1800
-GROUP_REFRESH_INTERVAL = 5 * 60
-GROUP_REFRESH_TIMEOUT = 120
-UPDATE_SYNC_INTERVAL = 60
-MAX_RECENT_MESSAGES = 100_000
-
-
-class TTLCache:
-    """Chegaralangan LRU kesh: joy tugaganda faqat eng eski yozuv o'chadi."""
-
-    def __init__(self, maxsize, ttl=CACHE_TTL):
-        self.maxsize = maxsize
-        self.ttl = ttl
-        self.data = OrderedDict()
-
-    def get(self, key):
-        entry = self.data.get(key)
-        if entry is None:
-            return None
-        expires, value = entry
-        if expires <= time.monotonic():
-            del self.data[key]
-            return None
-        self.data.move_to_end(key)
-        return value
-
-    def put(self, key, value):
-        self.data[key] = (time.monotonic() + self.ttl, value)
-        self.data.move_to_end(key)
-        while len(self.data) > self.maxsize:
-            self.data.popitem(last=False)
-
-
-CHAT_CACHE = TTLCache(MAX_CHAT_CACHE)
-SENDER_CACHE = TTLCache(MAX_SENDER_CACHE)
-METADATA_REQUESTS = {}
-TARGET_ENTITIES = {}
-SKIPPED_CHATS = frozenset(SKIP_CHAT_IDS) | frozenset(TARGET_CHAT_IDS)
-MONITORED_CHAT_IDS = set()
-# E'lonni jonli oqim, tahrir va tarixdan bir vaqtda olish mumkin.
-RECENT_MESSAGES = TTLCache(MAX_RECENT_MESSAGES)
-SENT_TO = TTLCache(MAX_RECENT_MESSAGES)
-IN_FLIGHT = set()
-DIALOG_HEADS = {}
-HISTORY_CURSORS = {}
-STARTED_AT = None
-FLOW_COUNTS = Counter()
-LAST_ERRORS = deque(maxlen=2)
-DELIVERY_READY = None
-
-
-def chat_info_from_entity(chat):
-    input_chat = None
-    if isinstance(chat, (Channel, Chat)):
-        with suppress(TypeError):
-            input_chat = utils.get_input_peer(chat)
-    return {
-        'input_chat': input_chat,
-        'title': getattr(chat, 'title', None) or 'Guruh',
-        'username': get_username(chat),
-    }
-
-
-def sender_info_from_entity(sender, sender_id, cached=None):
-    display_name = ' '.join(part for part in (
-        getattr(sender, 'first_name', None), getattr(sender, 'last_name', None),
-    ) if part).strip() or getattr(sender, 'title', None) or 'Фойдаланувчи'
-    info = {
-        'id': sender_id,
-        'is_user': sender_id > 0 and not isinstance(sender, (Channel, Chat)),
-        'username': get_username(sender),
-        'phone': getattr(sender, 'phone', None),
-        'display_name': display_name,
-        'input_user': InputUser(sender_id, sender.access_hash)
-        if isinstance(sender, User) and sender.access_hash and not sender.min else None,
-    }
-    if cached:
-        # Qisqa entity to'liq keshdagi mavjud aloqa ma'lumotini yo'qotmasin.
-        if not normalize_profile_phone(info['phone']):
-            info['phone'] = cached.get('phone')
-        if getattr(sender, 'min', False) and not info['username']:
-            info['username'] = cached.get('username')
-        if display_name == 'Фойдаланувчи':
-            info['display_name'] = cached.get('display_name') or display_name
-        if info['input_user'] is None:
-            info['input_user'] = cached.get('input_user')
-    return info
-
-
-async def resolve_metadata(event, kind, key):
-    """Bir odam/guruh uchun parallel kelgan xabarlar bitta so'rovni kutadi."""
-    request_key = (kind, key)
-    task = METADATA_REQUESTS.get(request_key)
-    if task is None:
-        async def fetch():
-            try:
-                getter = event.get_chat if kind == 'chat' else event.get_sender
-                return await asyncio.wait_for(getter(), timeout=METADATA_TIMEOUT)
-            except Exception as exc:
-                logger.debug('Metadata olinmadi: %s %s: %s', kind, key, exc)
-                return None
-            finally:
-                METADATA_REQUESTS.pop(request_key, None)
-
-        task = asyncio.create_task(fetch())
-        METADATA_REQUESTS[request_key] = task
-    return await asyncio.shield(task)
+# =================== KESH (TEZLIK UCHUN) ===================
+# Har bir xabar uchun guruh va yuboruvchi ma'lumotini qaytadan so'rab
+# o'tirmaslik uchun keshlab qo'yamiz - bu botni sezilarli tezlashtiradi.
+CHAT_CACHE = {}
+CHAT_CACHE_TIME = {}
+SENDER_CACHE = {}
+SENDER_CACHE_TIME = {}
+CACHE_TTL = 1800  # 30 daqiqa - shundan keyin ma'lumot qayta yangilanadi
+MAX_SENDER_CACHE = 8000  # xotira shishib ketmasligi uchun chegara
 
 
 async def get_chat_info(event):
-    chat = getattr(event, 'chat', None)
-    cached = CHAT_CACHE.get(event.chat_id)
-    if chat is not None and not getattr(chat, 'min', False):
-        info = chat_info_from_entity(chat)
-        CHAT_CACHE.put(event.chat_id, info)
-        return info
-    if cached:
+    chat_id = event.chat_id
+    now = time.time()
+    cached = CHAT_CACHE.get(chat_id)
+    if cached and now - CHAT_CACHE_TIME.get(chat_id, 0) < CACHE_TTL:
         return cached
-    resolved = await resolve_metadata(event, 'chat', event.chat_id)
-    if resolved is not None:
-        info = chat_info_from_entity(resolved)
-        CHAT_CACHE.put(event.chat_id, info)
-        return info
-    return chat_info_from_entity(chat)
+
+    chat = await event.get_chat()
+    info = {
+        'title': getattr(chat, 'title', 'Номаълум гуруҳ'),
+        'username': getattr(chat, 'username', None),
+    }
+    CHAT_CACHE[chat_id] = info
+    CHAT_CACHE_TIME[chat_id] = now
+    return info
 
 
 async def get_sender_info(event):
+    sender_id = event.sender_id
     sender = getattr(event, 'sender', None)
-    sender_id = getattr(event, 'sender_id', None)
     if sender_id is None:
-        author = getattr(event, 'from_id', None)
-        if isinstance(author, PeerUser):
-            sender_id = author.user_id
-        elif isinstance(sender, User):
-            sender_id = sender.id
-        else:
+        if not isinstance(sender, User):
             return None
+        sender_id = sender.id
+
+    now = time.time()
     cached = SENDER_CACHE.get(sender_id)
-    if sender is not None and not getattr(sender, 'min', False):
-        info = sender_info_from_entity(sender, sender_id, cached)
-        SENDER_CACHE.put(sender_id, info)
-        return info
-    if cached:
-        if sender is not None:
-            info = sender_info_from_entity(sender, sender_id, cached)
-            SENDER_CACHE.put(sender_id, info)
-            return info
-        return cached
-    resolved = await resolve_metadata(event, 'sender', sender_id)
-    if resolved is not None:
-        info = sender_info_from_entity(resolved, sender_id)
-        SENDER_CACHE.put(sender_id, info)
-        return info
-    if sender is not None:
-        return sender_info_from_entity(sender, sender_id)
-    # Username/telefon olinmasa ham, shaxsiy profil havolasi saqlanadi.
-    return {
-        'id': sender_id, 'is_user': sender_id > 0,
-        'username': None, 'phone': None,
+    if cached and now - SENDER_CACHE_TIME.get(sender_id, 0) < CACHE_TTL:
+        # Yangi xabarda username o'zgarsa yoki olib tashlansa, eski havolani ishlatmaymiz.
+        if not isinstance(sender, User) or sender.min or get_username(sender) == cached['username']:
+            return cached
+
+    if sender is None or getattr(sender, 'min', False):
+        sender = await event.get_sender() or sender
+    if sender is None:
+        if sender_id > 0:
+            return {'id': sender_id, 'is_user': True}
+        return None
+
+    if len(SENDER_CACHE) > MAX_SENDER_CACHE:
+        SENDER_CACHE.clear()
+        SENDER_CACHE_TIME.clear()
+
+    info = {
+        'id': sender_id,
+        'is_user': isinstance(sender, User),
+        'username': get_username(sender),
+        'phone': getattr(sender, 'phone', None),
+        # Hozirgi e'lon ko'rinishi uchun ism va profil havolasi.
+        'display_name': ' '.join(part for part in (
+            getattr(sender, 'first_name', None), getattr(sender, 'last_name', None),
+        ) if part).strip() or getattr(sender, 'title', None) or 'Фойдаланувчи',
+        'input_user': InputUser(sender_id, sender.access_hash)
+        if isinstance(sender, User) and sender.access_hash and not sender.min else None,
     }
+    SENDER_CACHE[sender_id] = info
+    SENDER_CACHE_TIME[sender_id] = now
+    return info
+
+
+# =================== E'LON KO'RINISHI ===================
+MAX_BODY_UNITS = 1800
 
 
 def shorten(text, max_units):
@@ -767,601 +601,176 @@ def shorten(text, max_units):
     return encoded[:(max_units - 1) * 2].decode('utf-16-le', errors='ignore').rstrip() + '…'
 
 
-# Yo'nalish faqat matndan, tarmoq so'rovisiz aniqlanadi.
-ROUTE_PLACES = {
-    'Toshkent': ('toshkent', 'tashkent', 'toshken', 'toshket', 'tosh', 'tow', 'тошкент', 'ташкент', 'тош'),
-    'Yunusobod': ('yunusobod', 'yunsobod', 'yunusobot', 'yunsobot', 'yunusabad',
-                  'юнусобод', 'юнсобод', 'юнусобот', 'юнсобот', 'юнусабад'),
-    'Rishton': ('rishton', 'rishoton', 'риштон', 'риштан'),
-    'Qo‘qon': ("qo'qon", 'qoqon', 'qoqan', 'қўқон', 'қоқон', 'коканд'),
-    'Farg‘ona': ("farg'ona", 'fargona', 'фарғона', 'фаргона', 'фергана'),
-    'Bog‘dod': ("bog'dod", "bag'dod", 'bogdod', 'bagdod', 'боғдод', 'бағдод', 'багдод'),
-    'Buvayda': ('buvayda', 'бувайда'),
-    'Uchko‘prik': ("uchko'prik", 'uchkoprik', 'учкўприк', 'учкуприк'),
-    'Andijon': ('andijon', 'андижон', 'андижан'),
-    'Namangan': ('namangan', 'наманган'),
-    'Marg‘ilon': ("marg'ilon", 'margilon', 'марғилон', 'маргилон'),
-    'Chirchiq': ('chirchiq', 'чирчиқ', 'чирчик'),
-    'Gazalkent': ("g'azalkent", 'gazalkent', 'ғазалкент', 'газалкент'),
-    'Qibray': ('qibray', 'қибрай', 'кибрай'),
-    'Yangiyo‘l': ("yangiyo'l", 'yangiyol', 'yangiyul', 'янгийўл', 'янгиюл'),
-    'Zangiota': ('zangiota', 'зангиота'),
-    'Amirsoy': ('amirsoy', 'амирсой'),
-    'Yangiqo‘rg‘on': ("yangiqo'rg'on", 'yangiqorgon', 'янгиқўрғон', 'янгикургон'),
-    'Samarqand': ('samarqand', 'samarkand', 'самарқанд', 'самарканд'),
-    'Buxoro': ('buxoro', 'бухоро', 'бухара'),
-    'Jizzax': ('jizzax', 'жиззах'),
-    'Guliston': ('guliston', 'гулистон'),
-    'Qarshi': ('qarshi', 'қарши', 'карши'),
-    'Termiz': ('termiz', 'термиз'),
-    'Navoiy': ('navoiy', 'навоий'),
-    'Nukus': ('nukus', 'нукус'),
-    'Urganch': ('urganch', 'урганч'),
-    'Xiva': ('xiva', 'хива'),
-}
-ROUTE_ALIASES = {alias: name for name, aliases in ROUTE_PLACES.items() for alias in aliases}
-ROUTE_PLACE_RE = re.compile(
-    r'(?<!\w)(?P<place>' + '|'.join(re.escape(alias) for alias in sorted(ROUTE_ALIASES, key=len, reverse=True))
-    + r')(?:\s*(?P<suffix>dan|ga|ka|дан|тан|га|ка))?(?!\w)'
-)
-ROUTE_SEPARATOR_RE = re.compile(r'[\s→➡➜➔↔\-–—>»/,|:]*')
+def display_user_id(user_id):
+    if not user_id:
+        return 'Мавжуд эмас'
+    # Ko'rinmas ajratgich uzun ID ni telefon raqami sifatida tanishdan saqlaydi.
+    digits = str(user_id)
+    return '\u2060'.join(digits[i:i + 4] for i in range(0, len(digits), 4))
 
 
-def extract_route(text):
-    normalized = normalize_filter_text(text)
-    matches = list(ROUTE_PLACE_RE.finditer(normalized))
-    source = destination = None
-    for match in matches:
-        name = ROUTE_ALIASES[match['place']]
-        if match['suffix'] in ('dan', 'дан', 'тан') and source is None:
-            source = name
-        elif match['suffix'] in ('ga', 'ka', 'га', 'ка') and destination is None:
-            destination = name
-    if source and destination and source != destination:
-        return f'{source} → {destination}'
-    for first, second in zip(matches, matches[1:]):
-        # Ketma-ket yozilgan ikki manzil: Toshkent → Rishton / Toshkent Rishton.
-        if first['suffix'] or second['suffix']:
-            continue
-        start, end = ROUTE_ALIASES[first['place']], ROUTE_ALIASES[second['place']]
-        if start != end and ROUTE_SEPARATOR_RE.fullmatch(normalized[first.end():second.start()]):
-            return f'{start} → {end}'
-    if destination and not source:
-        return f'→ {destination}'
-    if source and not destination:
-        return f'{source} → …'
-    return None
+def format_announcement(text, chat_id, chat_info, sender_info, post_author=None):
+    body = '\n'.join(line.strip() for line in text.splitlines()).strip()
+    body = re.sub(r'\n{3,}', '\n\n', body)
 
-
-def format_announcement(text, chat_id, msg_id, chat_info, sender_info, post_author=None, *, link_mode='mention'):
-    profile_phone = normalize_profile_phone(sender_info.get('phone')) if sender_info else None
-    phone = profile_phone
+    phone = normalize_profile_phone(sender_info.get('phone')) if sender_info else None
     if not phone:
         for match in PHONE_RE.finditer(text):
             phone = normalize_phone(match.group())
             if phone:
                 break
+
+    is_group_sender = not (sender_info and sender_info.get('is_user'))
+    user_id = None if is_group_sender else sender_info.get('id')
     profile_url = None
-    is_user = sender_info and sender_info.get('is_user')
-    user_id = sender_info.get('id') if is_user else None
-    if user_id is not None and user_id <= 0:
-        user_id = None
-    username = sender_info.get('username') if is_user else None
     if sender_info:
-        owner_display = escape(shorten(sender_info.get('display_name') or 'Фойдаланувчи', 100))
+        username = sender_info.get('username')
+        fallback_name = 'Гуруҳ/канал' if is_group_sender else 'Фойдаланувчи'
+        if sender_info.get('id') == chat_id:
+            fallback_name = chat_info.get('title') or fallback_name
+        owner_display = escape(shorten(sender_info.get('display_name') or fallback_name, 100))
+        if username:
+            profile_url = f'https://t.me/{username}'
+        elif user_id:
+            profile_url = f'tg://user?id={user_id}'
     else:
-        owner_display = escape(shorten(post_author, 64)) if post_author else 'Аноним (гуруҳ номидан)'
-
-    if username:
-        profile_url = f'https://t.me/{username}'
-    elif user_id and link_mode == 'mention':
-        profile_url = f'tg://user?id={user_id}'
-    elif is_user and profile_phone and link_mode != 'plain':
-        profile_url = f'https://t.me/{profile_phone}'
-    elif user_id and link_mode == 'chat':
-        # Ayrim Telegram ilovalari ID orqali faqat tanish chatni ocha oladi.
-        profile_url = f'tg://openmessage?user_id={user_id}'
-
+        owner_display = escape(shorten(post_author or chat_info.get('title') or 'Аноним', 100))
     if profile_url:
         owner_display = f'<a href="{escape(profile_url, quote=True)}">{owner_display}</a>'
+    if is_group_sender:
+        owner_display += ' (гуруҳ номидан)'
+
     lines = [
-        '✅ <b>Янги заказ</b>',
-        '',
-        f'👤 <b>Мижоз:</b> {owner_display}',
-    ]
-    if user_id:
-        lines.append(f'🆔 <b>Мижоз ID:</b> <code>{user_id}</code>')
-    lines.extend([
-        '',
-        '📞 <b>Телефон:</b> ' + (escape(phone) if phone else 'Беркитилган'),
+        '🚕 <b>ЯНГИ • ЗАКАЗ</b>',
         '',
         '📝 <b>Матн:</b>',
+        '<b>' + escape(shorten(body, MAX_BODY_UNITS)) + '</b>',
         '',
-        '<b>' + escape(shorten(text, MAX_BODY_UNITS)) + '</b>',
-    ])
+        '╭─────────────────',
+        f'│ 👤 {owner_display}',
+        '│',
+        '│ 📞 ' + (escape(phone) if phone else 'Беркитилган'),
+        '│',
+        f'│ 🆔 Мижоз ИД: {display_user_id(user_id)}',
+        '╰─────────────────',
+    ]
     if profile_url:
-        lines.extend(['', f'👤 <a href="{escape(profile_url, quote=True)}">Мижоз личкаси</a>'])
-    if not phone and (not profile_url or profile_url.startswith('tg://openmessage')):
-        original_url = build_message_link(chat_id, chat_info.get('username'), msg_id)
-        if original_url:
-            lines.extend(['', f'📨 <a href="{escape(original_url, quote=True)}">Асл хабарга ўтиш</a>'])
+        lines.extend(['', f'💬 <a href="{escape(profile_url, quote=True)}">Профилга ўтиш</a>'])
     return '\n'.join(lines)
 
 
-# =================== HANDLER ===================
-def input_user_from_peer(peer, sender_id):
-    if isinstance(peer, InputPeerSelf):
-        return utils.get_input_user(peer)
-    if isinstance(peer, InputPeerUserFromMessage) and peer.user_id == sender_id:
-        return utils.get_input_user(peer)
-    if isinstance(peer, InputPeerUser) and peer.user_id == sender_id and peer.access_hash:
-        return utils.get_input_user(peer)
-    return None
+def prepare_profile_mention(message_text, sender_info, event):
+    """Username yo'q bo'lsa, nik havolasi uchun tayyor InputUser ishlatiladi.
 
-
-PROFILE_LOOKUP_ERRORS = (OSError, ValueError, TypeError, RuntimeError, KeyError, asyncio.TimeoutError, errors.RPCError)
-
-
-async def source_profile(event, sender_id):
-    input_chat = getattr(event, 'input_chat', None)
-    if input_chat is None:
-        chat = CHAT_CACHE.get(event.chat_id)
-        input_chat = chat.get('input_chat') if chat else None
-    if input_chat is None:
-        chat_id, peer_type = utils.resolve_id(event.chat_id)
-        if peer_type is PeerChat:
-            input_chat = InputPeerChat(chat_id)
-    if input_chat is None and hasattr(event, 'get_input_chat'):
-        try:
-            input_chat = await asyncio.wait_for(event.get_input_chat(), timeout=METADATA_TIMEOUT)
-        except PROFILE_LOOKUP_ERRORS as exc:
-            logger.debug('Manba chat olinmadi: %s: %s', event.chat_id, exc)
-    if input_chat is not None:
-        return InputUserFromMessage(input_chat, event.id, sender_id)
-    return None
-
-
-async def session_profile(sender_id):
-    try:
-        peer = await asyncio.wait_for(client.get_input_entity(PeerUser(sender_id)), timeout=METADATA_TIMEOUT)
-        return input_user_from_peer(peer, sender_id)
-    except PROFILE_LOOKUP_ERRORS as exc:
-        logger.debug('Mijoz profili olinmadi: %s: %s', sender_id, exc)
-        return None
-
-
-async def get_profile_input(event, sender_info):
-    """Avval xabarning o'zidagi profil yoki manba guruhdan foydalanamiz."""
-    sender_id = sender_info['id']
-    input_user = sender_info.get('input_user') or input_user_from_peer(
-        getattr(event, 'input_sender', None), sender_id,
-    )
-    if input_user is not None:
-        return input_user
-    source = await source_profile(event, sender_id)
-    if source is not None:
-        return source
-    if not hasattr(event, 'get_input_sender'):
-        return await session_profile(sender_id)
-
-    async def event_profile():
-        try:
-            peer = await asyncio.wait_for(event.get_input_sender(), timeout=METADATA_TIMEOUT)
-            return input_user_from_peer(peer, sender_id)
-        except PROFILE_LOOKUP_ERRORS as exc:
-            logger.debug('Xabar muallifi olinmadi: %s: %s', sender_id, exc)
-            return None
-
-    # Ikkala yo'l ham faqat manba chat va muallif ma'lumoti yetishmaganda kerak.
-    lookups = [asyncio.create_task(event_profile()), asyncio.create_task(session_profile(sender_id))]
-    try:
-        for result in asyncio.as_completed(lookups):
-            user = await result
-            if user is not None:
-                return user
-        return None
-    finally:
-        for task in lookups:
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(*lookups, return_exceptions=True)
-
-
-def prepare_profile_mention(message_text, sender_id, input_user):
-    """Ism va lichka havolasini bir xil Telegram profiliga bog'laydi."""
+    Oddiy HTML parser ID'ni keshdan topolmasa havolani o'chirishi mumkin.
+    Manba xabari/profilidagi ma'lumotdan foydalanish qo'shimcha RPC talab qilmaydi.
+    """
+    if not sender_info or not sender_info.get('is_user') or sender_info.get('username'):
+        return message_text, {'parse_mode': 'html'}
+    user_id = sender_info['id']
+    input_user = sender_info.get('input_user')
+    if input_user is not None and input_user.user_id != user_id:
+        input_user = None
+    if input_user is None:
+        input_sender = getattr(event, 'input_sender', None)
+        if (isinstance(input_sender, InputPeerUser) and input_sender.user_id == user_id
+                and input_sender.access_hash):
+            input_user = InputUser(input_sender.user_id, input_sender.access_hash)
+        elif isinstance(input_sender, InputPeerUserFromMessage) and input_sender.user_id == user_id:
+            input_user = InputUserFromMessage(input_sender.peer, input_sender.msg_id, input_sender.user_id)
+    if input_user is None:
+        input_chat = getattr(event, 'input_chat', None)
+        if input_chat is not None:
+            input_user = InputUserFromMessage(input_chat, event.id, user_id)
+    if input_user is None:
+        # Sessiyadagi odatiy ID yechimi qoladi; taxminiy access_hash ishlatilmaydi.
+        return message_text, {'parse_mode': 'html'}
     plain, entities = telegram_html.parse(message_text)
-    profile_url = f'tg://user?id={sender_id}'
+    profile_url = f'tg://user?id={user_id}'
     for index, entity in enumerate(entities):
         if isinstance(entity, MessageEntityTextUrl) and entity.url == profile_url:
             entities[index] = InputMessageEntityMentionName(entity.offset, entity.length, input_user)
     return plain, {'parse_mode': None, 'formatting_entities': entities}
 
 
-async def profile_retries(event, sender, first, render):
-    """Faqat Telegram rad etgan manzilga boshqa profil usulini sinaymiz."""
-    sender_id = sender['id']
-    if first is None:
-        yield render(sender, 'plain'), {'parse_mode': 'html'}
-        return
-    if isinstance(first, InputUserFromMessage):
-        source = first
-        alternate = await session_profile(sender_id)
-    else:
-        source = await source_profile(event, sender_id)
-        alternate = source
-    if alternate is not None and alternate != first:
-        yield prepare_profile_mention(render(sender), sender_id, alternate)
-
-    # Min profilni manba xabari orqali yangilab, qaytgan ID ni tekshiramiz.
-    if source is not None:
-        try:
-            user = await asyncio.wait_for(client.get_entity(source), timeout=METADATA_TIMEOUT)
-        except PROFILE_LOOKUP_ERRORS as exc:
-            logger.debug('Manba profili yangilanmadi: %s: %s', sender_id, exc)
-        else:
-            if isinstance(user, User) and user.id == sender_id and not user.deleted:
-                sender = sender_info_from_entity(user, sender_id, sender)
-                SENDER_CACHE.put(sender_id, sender)
-                if sender['username']:
-                    yield render(sender), {'parse_mode': 'html'}
-                    return
-                refreshed = sender['input_user']
-                if refreshed is not None and refreshed not in (first, alternate):
-                    yield prepare_profile_mention(render(sender), sender_id, refreshed)
-
-    yield render(sender, 'chat'), {'parse_mode': 'html'}
-    yield render(sender, 'plain'), {'parse_mode': 'html'}
-
-
-PROFILE_LINK_ERRORS = (
-    errors.EntityMentionUserInvalidError, errors.UserIdInvalidError, errors.UserInvalidError,
-    errors.MsgIdInvalidError, errors.EntityBoundsInvalidError, errors.EntitiesTooLongError,
-    errors.UrlInvalidError,
-)
-PROFILE_EDIT_ERRORS = PROFILE_LINK_ERRORS + (errors.MessageNotModifiedError,)
-
-
-def missing_profile_mention(sent, formatting):
-    """Telegram qaytargan xabarning aynan «Мижоз личкаси» qatorini tekshiradi."""
-    if not isinstance(getattr(sent, 'id', None), int):
-        return None
-    entities = formatting.get('formatting_entities', ())
-    expected = next((e for e in reversed(entities) if isinstance(e, InputMessageEntityMentionName)), None)
-    if expected is None or not hasattr(expected.user_id, 'user_id'):
-        return None
-    for item in sent.entities or ():
-        if (isinstance(item, MessageEntityMentionName) and item.user_id == expected.user_id.user_id
-                and item.offset == expected.offset and item.length == expected.length):
-            return None
-    return expected
-
-
-async def restore_profile_mention(entity, sent, text, formatting, missing, fallback):
-    """Qabul qilingan e'lonni takror jo'natmay, faqat o'zini tahrirlaydi."""
-    # Ismdagi belgi saqlangan bo'lsa, foydalanuvchi endi qabul qiluvchi
-    # guruhning o'z xabarida ham mavjud. Shu manbani ishlatish mumkin.
-    user_id = missing.user_id.user_id
-    user = missing.user_id
-    if any(isinstance(item, MessageEntityMentionName) and item.user_id == user_id
-           for item in sent.entities or ()):
-        user = InputUserFromMessage(entity, sent.id, user_id)
-
-    # Ism va pastki havoladan faqat pastki havolani belgilab ko'ramiz.
-    entities = [item for item in formatting['formatting_entities']
-                if not isinstance(item, InputMessageEntityMentionName)]
-    entities.append(InputMessageEntityMentionName(missing.offset, missing.length, user))
-    formatting = {'parse_mode': None, 'formatting_entities': entities}
-    while True:
-        try:
-            edited = await client.edit_message(entity, sent.id, text, **formatting, link_preview=False)
-        except PROFILE_EDIT_ERRORS as exc:
-            logger.debug('Profil tahriri rad etildi: %s', type(exc).__name__)
-        else:
-            if missing_profile_mention(edited, formatting) is None:
-                return
-        option = await anext(fallback, None)
-        if option is None:
-            return
-        text, formatting = option
-
-
-async def send_announcement(entity, message_text, formatting, fallback):
-    # Faqat Telegram rad etgan so'rovni qayta yuboramiz.
-    waited = False
-    while True:
-        try:
-            sent = await client.send_message(entity, message_text, **formatting, link_preview=False)
-            break
-        except (errors.FloodWaitError, errors.FloodPremiumWaitError, errors.SlowModeWaitError) as exc:
-            # Telethon qisqa kutishlarni o'zi bajaradi. Uzoq kutishdan keyin bir marta urinib ko'ramiz.
-            if waited:
-                raise
-            waited = True
-            logger.debug('Yuborish kechiktirildi: %s, kutish=%s s', type(exc).__name__, exc.seconds)
-            await asyncio.sleep(exc.seconds)
-        except PROFILE_LINK_ERRORS as exc:
-            if fallback is None:
-                raise
-            logger.debug('Profil havolasi rad etildi: %s', type(exc).__name__)
-            alternative = await anext(fallback, None)
-            if alternative is None:
-                raise
-            message_text, formatting = alternative
-
-    # Yuborish muvaffaqiyatli bo'ldi. Havolani tuzatishdagi xato e'lonni
-    # qaytadan yuborishga olib kelmasligi kerak.
-    if fallback is not None:
-        try:
-            missing = missing_profile_mention(sent, formatting)
-            if missing is not None:
-                await restore_profile_mention(entity, sent, message_text, formatting, missing, fallback)
-        except Exception:
-            logger.debug('Mijoz havolasini yangilab bo‘lmadi', exc_info=True)
-
-
-async def observe_update(update):
-    FLOW_COUNTS['updates'] += 1
-
-
+# =================== HANDLER ===================
+@client.on(events.NewMessage(incoming=True))
 async def handler(event):
-    FLOW_COUNTS['messages'] += 1
-    if not (event.is_group or event.is_channel):
-        return
-    FLOW_COUNTS['group_messages'] += 1
-    if event.chat_id in SKIPPED_CHATS:
-        FLOW_COUNTS['skipped'] += 1
-        return
-    key = (event.chat_id, event.id)
-    if key in IN_FLIGHT or RECENT_MESSAGES.get(key) is True:
-        return
-
-    text = event.raw_text
-    if not matches_keywords(text):
-        # Keyingi tahrirda e'lon paydo bo'lsa, xabar yana tekshiriladi.
-        RECENT_MESSAGES.put(key, False)
-        return
-    # Avval mos kelmagan xabarning yangi tahriri yuborilmasa, tarixdan tiklanadi.
-    RECENT_MESSAGES.data.pop(key, None)
-    IN_FLIGHT.add(key)
-    FLOW_COUNTS['matched'] += 1
     try:
-        # Start paytida kelgan mos xabarlar manzil tayyor bo'lguncha saqlanadi.
-        if DELIVERY_READY is not None:
-            await DELIVERY_READY.wait()
-        if not TARGET_ENTITIES:
-            raise RuntimeError('Yuborish manzillari tayyor emas')
-        chat_info, sender_info = await asyncio.gather(get_chat_info(event), get_sender_info(event))
-        post_author = getattr(event, 'post_author', None) or getattr(event.message, 'post_author', None)
+        # 🔥 ULANGAN SESSIYA A'ZO BO'LGAN BARCHA GURUH VA KANALLAR TEKSHIRILADI
+        # (shaxsiy chatlar bundan mustasno)
+        if not (event.is_group or event.is_channel):
+            return
 
-        def render(sender, link_mode='mention'):
-            return format_announcement(
-                text, event.chat_id, event.id, chat_info, sender, post_author, link_mode=link_mode,
-            )
+        chat_id = event.chat_id
+        if chat_id in SKIP_CHAT_IDS:
+            return
 
-        formatting = {'parse_mode': 'html'}
-        use_id = (sender_info and sender_info.get('is_user') and sender_info.get('id')
-                  and not sender_info.get('username'))
-        input_user = None
-        if use_id:
-            input_user = await get_profile_input(event, sender_info)
-        if input_user is not None:
-            message_text, formatting = prepare_profile_mention(
-                render(sender_info), sender_info['id'], input_user,
-            )
-        else:
-            message_text = render(sender_info, 'chat')
+        text = event.raw_text
+        if not text or not KEYWORDS_RE.search(text):
+            return
 
-        # Har bir manzilning zaxira variantlari mustaqil, faqat rad etilsa ishlaydi.
-        async def deliver(entity):
-            fallback = profile_retries(event, sender_info, input_user, render) if use_id else None
-            await send_announcement(entity, message_text, formatting, fallback)
+        chat_info, sender_info = await asyncio.gather(
+            get_chat_info(event),
+            get_sender_info(event),
+        )
 
-        # InputPeer oldindan topilgan: har e'londa manzilni SQLite'dan izlamaydi.
-        targets = {
-            tid: entity for tid, entity in TARGET_ENTITIES.items()
-            if not SENT_TO.get((key, tid))
-        }
-        results = await asyncio.gather(*(
-            deliver(entity) for entity in targets.values()
-        ), return_exceptions=True)
-        for target_id, result in zip(targets, results):
-            if isinstance(result, BaseException):
-                FLOW_COUNTS['errors'] += 1
-                LAST_ERRORS.append(f'yuborish:{type(result).__name__}')
-                logger.error('❌ E’lon yuborilmadi')
-                logger.debug('Yuborish xatosi: manzil=%s, xabar=%s/%s, sabab=%s: %s',
-                             target_id, event.chat_id, event.id, type(result).__name__, result)
-            else:
-                SENT_TO.put((key, target_id), True)
-                FLOW_COUNTS['sent'] += 1
-                logger.info('✅ E’lon yuborildi')
-                logger.debug('Manzil=%s, xabar=%s/%s', target_id, event.chat_id, event.id)
-        if all(not isinstance(result, BaseException) for result in results):
-            RECENT_MESSAGES.put(key, True)
-    except Exception as exc:
-        FLOW_COUNTS['errors'] += 1
-        LAST_ERRORS.append(f'qayta_ishlash:{type(exc).__name__}')
-        logger.error('❌ E’lon yuborilmadi')
-        logger.debug('E’lonni qayta ishlashda xatolik: %s/%s, sabab=%s',
-                     event.chat_id, event.id, type(exc).__name__, exc_info=True)
-    finally:
-        IN_FLIGHT.discard(key)
+        message_text = format_announcement(
+            text, chat_id, chat_info, sender_info,
+            getattr(event.message, 'post_author', None),
+        )
+        message_text, formatting = prepare_profile_mention(message_text, sender_info, event)
+
+        await asyncio.gather(*(
+            client.send_message(target_id, message_text, **formatting, link_preview=False)
+            for target_id in TARGET_CHAT_IDS
+        ))
+        print(f"📨 Yuborildi -> {len(TARGET_CHAT_IDS)} ta manzil")
+
+    except Exception as e:
+        print("❌ Xatolik:", e)
 
 
-# =================== START ===================
+# =================== KESHNI ISHGA TUSHIRISHDA TO'LDIRISH ===================
 async def warm_up_cache():
-    discovered = set()
-    heads = {}
-    async for dialog in client.iter_dialogs(ignore_migrated=True):
+    """Sessiya a'zo bo'lgan barcha guruh/kanallarni oldindan keshga oladi.
+
+    Shu tufayli birinchi mos xabar kelganda ham guruh nomini/username'ini
+    qayta so'rab o'tirmay, darhol javob beradi - bu tezlikni oshiradi va
+    ayni paytda barcha ulangan guruh/kanallar nazoratda ekanini kafolatlaydi.
+    """
+    count = 0
+    async for dialog in client.iter_dialogs():
         entity = dialog.entity
         if isinstance(entity, (Channel, Chat)):
-            CHAT_CACHE.put(dialog.id, chat_info_from_entity(entity))
-            if dialog.id in SKIPPED_CHATS or getattr(entity, 'left', False):
-                continue
-            discovered.add(dialog.id)
-            if getattr(dialog, 'message', None) is not None:
-                heads[dialog.id] = dialog.message
-    DIALOG_HEADS.clear()
-    DIALOG_HEADS.update(heads)
-    for chat_id in HISTORY_CURSORS.keys() - discovered:
-        del HISTORY_CURSORS[chat_id]
-    MONITORED_CHAT_IDS.clear()
-    MONITORED_CHAT_IDS.update(discovered)
-    return len(discovered)
-
-
-async def recover_missing_messages():
-    """Faqat tekshirilmagan oraliqlarni o'qiydi. Jonli xabarlar mustaqil ishlanadi."""
-    for chat_id, latest in list(DIALOG_HEADS.items()):
-        previous = HISTORY_CURSORS.get(chat_id)
-        if previous is None and (STARTED_AT is None or latest.date < STARTED_AT):
-            # Birinchi ishga tushishda eski e'lonlarni qayta yubormaymiz.
-            HISTORY_CURSORS[chat_id] = latest.id
-            continue
-        try:
-            # Oxirgi xabar dialog bilan birga keladi, unga qo'shimcha so'rov kerak emas.
-            # Tahrirlangan oxirgi xabarning ID raqami o'zgarishsiz qoladi.
-            edited = getattr(latest, 'edit_date', None)
-            if previous is not None and latest.id <= previous:
-                if edited and STARTED_AT and edited >= STARTED_AT:
-                    await handler(latest)
-                continue
-            if RECENT_MESSAGES.get((chat_id, latest.id)) is None or edited:
-                await handler(latest)
-            if previous is None or any(
-                RECENT_MESSAGES.get((chat_id, mid)) is None
-                for mid in range(previous + 1, latest.id)
-            ):
-                options = {'min_id': previous} if previous is not None else {
-                    'offset_date': STARTED_AT - timedelta(seconds=1),
-                }
-                async for msg in client.iter_messages(
-                    chat_id, max_id=latest.id, reverse=True, wait_time=1, **options,
-                ):
-                    if RECENT_MESSAGES.get((chat_id, msg.id)) is None or getattr(msg, 'edit_date', None):
-                        await handler(msg)
-                    # Yuborish tugallanmasa, keyingi tekshiruv shu xabardan davom etadi.
-                    if RECENT_MESSAGES.get((chat_id, msg.id)) is None:
-                        break
-                    HISTORY_CURSORS[chat_id] = msg.id
-                else:
-                    if RECENT_MESSAGES.get((chat_id, latest.id)) is not None:
-                        HISTORY_CURSORS[chat_id] = latest.id
-            elif RECENT_MESSAGES.get((chat_id, latest.id)) is not None:
-                HISTORY_CURSORS[chat_id] = latest.id
-        except Exception:
-            logger.error('❌ Xabarlar tekshirilmadi')
-            logger.debug('Tarixni tekshirishda xato: guruh=%s', chat_id, exc_info=True)
-
-
-async def request_update_sync():
-    try:
-        # Telethon'ning rasmiy catch_up metodi update farqlarini so'raydi.
-        await client.catch_up()
-    except Exception:
-        logger.error('❌ Sinxronlashda xatolik')
-        logger.debug('Telegram yangilanishlarini qayta so‘rashda xatolik', exc_info=True)
-
-
-def log_flow_status():
-    logger.debug(
-        'Oqim: update=%s, xabar=%s, guruh_xabari=%s, chetlatilgan=%s, '
-        'mos=%s, yuborilgan=%s, xato=%s; nazorat=%s ta guruh/kanal%s',
-        FLOW_COUNTS['updates'], FLOW_COUNTS['messages'], FLOW_COUNTS['group_messages'],
-        FLOW_COUNTS['skipped'], FLOW_COUNTS['matched'], FLOW_COUNTS['sent'],
-        FLOW_COUNTS['errors'], len(MONITORED_CHAT_IDS),
-        '; oxirgi_xatolar=' + ', '.join(LAST_ERRORS) if LAST_ERRORS else '',
-    )
-
-
-async def update_sync_loop():
-    while True:
-        await asyncio.sleep(UPDATE_SYNC_INTERVAL)
-        await request_update_sync()
+            CHAT_CACHE[dialog.id] = {
+                'title': getattr(entity, 'title', 'Номаълум гуруҳ'),
+                'username': getattr(entity, 'username', None),
+            }
+            CHAT_CACHE_TIME[dialog.id] = time.time()
+            count += 1
+    return count
 
 
 async def cache_refresher():
-    recovery = None
-    try:
-        while True:
-            if recovery is None or recovery.done():
-                recovery = asyncio.create_task(recover_missing_messages(), name='gap_recovery')
-            await asyncio.sleep(GROUP_REFRESH_INTERVAL)
-            try:
-                await asyncio.wait_for(warm_up_cache(), timeout=GROUP_REFRESH_TIMEOUT)
-                logger.info('✅ Guruhlar yangilandi')
-            except Exception:
-                logger.error('❌ Guruhlar yangilanmadi')
-                logger.debug('Kesh yangilashda xatolik', exc_info=True)
-            log_flow_status()
-    finally:
-        if recovery is not None:
-            recovery.cancel()
-            await asyncio.gather(recovery, return_exceptions=True)
-
-
-async def main():
-    global client, DELIVERY_READY, STARTED_AT
-    client = TelegramClient(
-        'taxi_session', api_id, api_hash,
-        sequential_updates=False, receive_updates=True, auto_reconnect=True,
-        raise_last_call_error=True,
-    )
-    DELIVERY_READY = asyncio.Event()
-    TARGET_ENTITIES.clear()
-    RECENT_MESSAGES.data.clear()
-    SENT_TO.data.clear()
-    IN_FLIGHT.clear()
-    DIALOG_HEADS.clear()
-    HISTORY_CURSORS.clear()
-    STARTED_AT = datetime.now(timezone.utc).replace(microsecond=0)
-    FLOW_COUNTS.clear()
-    LAST_ERRORS.clear()
-    # Tinglovchilar ulanishdan avval qo'shiladi: start paytidagi xabar ham yo'qolmaydi.
-    client.add_event_handler(observe_update, events.Raw())
-    client.add_event_handler(handler, events.NewMessage())
-    client.add_event_handler(handler, events.MessageEdited())
-    background = []
-    try:
-        await client.start()
-        count = None
-        for target_id in dict.fromkeys(TARGET_CHAT_IDS):
-            try:
-                TARGET_ENTITIES[target_id] = await client.get_input_entity(target_id)
-            except ValueError:
-                # Yangi sessiyada ID/access_hash hali saqlanmagan bo'lishi mumkin.
-                count = await asyncio.wait_for(warm_up_cache(), timeout=GROUP_REFRESH_TIMEOUT)
-                TARGET_ENTITIES[target_id] = await client.get_input_entity(target_id)
-        DELIVERY_READY.set()
-        # Keshni to'ldirish davomida ham kelgan e'lonlar qayta ishlanadi.
+    """Guruh nomi/username o'zgarishi yoki yangi guruhga qo'shilish holatlarini
+    hisobga olish uchun keshni har 15 daqiqada yangilab turadi."""
+    while True:
+        await asyncio.sleep(900)
         try:
-            if count is None:
-                count = await asyncio.wait_for(warm_up_cache(), timeout=GROUP_REFRESH_TIMEOUT)
-            logger.debug('Nazoratdagi guruhlar: %s', count)
-        except Exception:
-            logger.error('❌ Guruhlar yuklanmadi')
-            logger.debug('Boshlang‘ich kesh to‘lmadi', exc_info=True)
-        logger.info('🚕 Bot ishga tushdi')
-        await request_update_sync()
-        background.append(asyncio.create_task(cache_refresher(), name='group_refresher'))
-        background.append(asyncio.create_task(update_sync_loop(), name='update_sync'))
-        await client.run_until_disconnected()
-    finally:
-        tasks = list(METADATA_REQUESTS.values()) + background
-        for task in tasks:
-            task.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
-        await client.disconnect()
-        DELIVERY_READY = None
+            count = await warm_up_cache()
+            print(f"🔄 Kesh yangilandi: {count} ta guruh/kanal")
+        except Exception as e:
+            print("⚠️ Kesh yangilashda xatolik:", e)
 
 
-if __name__ == '__main__':
-    logging.basicConfig(level=logging.INFO, format='%(message)s')
-    logging.getLogger('telethon').setLevel(logging.WARNING)
-    warnings.filterwarnings(
-        'ignore', message='Using async sessions support is an experimental feature',
-        category=UserWarning, module=r'telethon\.utils',
-    )
-    with suppress(KeyboardInterrupt):
-        asyncio.run(main())
+# =================== START ===================
+async def main():
+    await client.start()
+    count = await warm_up_cache()
+    print(f"🚕 Taxi bot ishga tushdi... {count} ta guruh/kanal nazoratga olindi.")
+    asyncio.create_task(cache_refresher())
+    await client.run_until_disconnected()
+
+
+client.loop.run_until_complete(main())
