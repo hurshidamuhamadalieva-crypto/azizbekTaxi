@@ -1,42 +1,32 @@
 import re
-import time
 import asyncio
 from telethon import TelegramClient, events
-from html import escape
-from telethon.extensions import html as telegram_html
-from telethon.tl.types import (
-    Channel, Chat, User, InputUser, InputUserFromMessage, InputPeerUser,
-    InputPeerUserFromMessage, InputMessageEntityMentionName, MessageEntityTextUrl,
-)
 
 # =================== TELEGRAM API ===================
 api_id = 39524864
 api_hash = 'a662de3b974b00a0d10861bdc138aaba'
 
-# sequential_updates=False -> Telethon bir nechta kelgan xabarni ketma-ket emas,
-# balki bir vaqtda (parallel) qayta ishlaydi. Bu botni sezilarli tezlashtiradi,
-# chunki guruhlar ko'p bo'lganda xabarlar navbatda kutib turmaydi.
+# =================== TELEGRAM CLIENT ===================
 client = TelegramClient(
-    'taxi_session',
+    "taxi_session",          # session nomi
     api_id,
     api_hash,
-    sequential_updates=False,
+    device_model="PC 64bit",
+    system_version="Windows 10",
+    app_version="Telegram 9.12.1"
 )
 
 # =================== SKIP CHAT ID ===================
-# Ushbu guruh/kanallardagi xabarlar hech qachon tekshirilmaydi.
 SKIP_CHAT_IDS = [
     -1004421086204
 ]
 
 # =================== TARGET CHAT ID ===================
-# Topilgan e'lonlar shu guruh(lar)ga yuboriladi.
 TARGET_CHAT_IDS = [
     -1004421086204
 ]
 
-# =================== KALIT SO'ZLAR (LOTIN + KIRILL) ===================
-
+# =================== KALIT SO‘ZLAR ===================
 # Yo'lovchilar, odam soni va joy so'rovlari
 KEYWORDS_ODAM_BOR = [
     # Lotin
@@ -482,225 +472,20 @@ KEYWORDS = list(dict.fromkeys(
 KEYWORDS_RE = re.compile("|".join(re.escape(k) for k in KEYWORDS), re.IGNORECASE)
 
 # =================== TELEFON REGEX ===================
-PHONE_RE = re.compile(
-    r'(?<![\d+])(?:\+?998[ \t().-]*)?'
-    r'\(?[1-9]\d\)?[ \t.-]*\d{3}[ \t.-]*\d{2}[ \t.-]*\d{2}(?!\d)'
-)
-DIGITS_RE = re.compile(r'\D')
-
+PHONE_RE = re.compile(r'(\+?998[\d\-\s\(\)]{9,15}|9\d{8})')
 
 def normalize_phone(raw):
-    digits = DIGITS_RE.sub('', raw)
-    if digits.startswith('998') and len(digits) == 12:
-        return '+' + digits
+    digits = re.sub(r'\D', '', raw)
+    if digits.startswith('998') and len(digits) >= 12:
+        return '+' + digits[:12]
     if len(digits) == 9:
         return '+998' + digits
     return None
-
-
-def normalize_profile_phone(raw):
-    """Telegram profilida raqam xalqaro formatda keladi; boshqa davlat ham saqlanadi."""
-    if not raw:
-        return None
-    phone = normalize_phone(raw)
-    if phone:
-        return phone
-    digits = DIGITS_RE.sub('', raw)
-    if 7 <= len(digits) <= 15 and digits[0] != '0':
-        return '+' + digits
-    return None
-
-
-def get_username(user):
-    """Faqat faol username orqali profil havolasini tuzamiz."""
-    primary = (getattr(user, 'username', None) or '').strip().lstrip('@')
-    aliases = getattr(user, 'usernames', None) or ()
-    if primary and not any(u.username == primary and not getattr(u, 'active', True) for u in aliases):
-        return primary
-    return next((u.username for u in aliases if getattr(u, 'active', True) and u.username), None)
-
-
-# =================== KESH (TEZLIK UCHUN) ===================
-# Har bir xabar uchun guruh va yuboruvchi ma'lumotini qaytadan so'rab
-# o'tirmaslik uchun keshlab qo'yamiz - bu botni sezilarli tezlashtiradi.
-CHAT_CACHE = {}
-CHAT_CACHE_TIME = {}
-SENDER_CACHE = {}
-SENDER_CACHE_TIME = {}
-CACHE_TTL = 1800  # 30 daqiqa - shundan keyin ma'lumot qayta yangilanadi
-MAX_SENDER_CACHE = 8000  # xotira shishib ketmasligi uchun chegara
-
-
-async def get_chat_info(event):
-    chat_id = event.chat_id
-    now = time.time()
-    cached = CHAT_CACHE.get(chat_id)
-    if cached and now - CHAT_CACHE_TIME.get(chat_id, 0) < CACHE_TTL:
-        return cached
-
-    chat = await event.get_chat()
-    info = {
-        'title': getattr(chat, 'title', 'Номаълум гуруҳ'),
-        'username': getattr(chat, 'username', None),
-    }
-    CHAT_CACHE[chat_id] = info
-    CHAT_CACHE_TIME[chat_id] = now
-    return info
-
-
-async def get_sender_info(event):
-    sender_id = event.sender_id
-    sender = getattr(event, 'sender', None)
-    if sender_id is None:
-        if not isinstance(sender, User):
-            return None
-        sender_id = sender.id
-
-    now = time.time()
-    cached = SENDER_CACHE.get(sender_id)
-    if cached and now - SENDER_CACHE_TIME.get(sender_id, 0) < CACHE_TTL:
-        # Yangi xabarda username o'zgarsa yoki olib tashlansa, eski havolani ishlatmaymiz.
-        if not isinstance(sender, User) or sender.min or get_username(sender) == cached['username']:
-            return cached
-
-    if sender is None or getattr(sender, 'min', False):
-        sender = await event.get_sender() or sender
-    if sender is None:
-        if sender_id > 0:
-            return {'id': sender_id, 'is_user': True}
-        return None
-
-    if len(SENDER_CACHE) > MAX_SENDER_CACHE:
-        SENDER_CACHE.clear()
-        SENDER_CACHE_TIME.clear()
-
-    info = {
-        'id': sender_id,
-        'is_user': isinstance(sender, User),
-        'username': get_username(sender),
-        'phone': getattr(sender, 'phone', None),
-        # Hozirgi e'lon ko'rinishi uchun ism va profil havolasi.
-        'display_name': ' '.join(part for part in (
-            getattr(sender, 'first_name', None), getattr(sender, 'last_name', None),
-        ) if part).strip() or getattr(sender, 'title', None) or 'Фойдаланувчи',
-        'input_user': InputUser(sender_id, sender.access_hash)
-        if isinstance(sender, User) and sender.access_hash and not sender.min else None,
-    }
-    SENDER_CACHE[sender_id] = info
-    SENDER_CACHE_TIME[sender_id] = now
-    return info
-
-
-# =================== E'LON KO'RINISHI ===================
-MAX_BODY_UNITS = 1800
-
-
-def shorten(text, max_units):
-    """Emoji va boshqa UTF-16 juftliklarini buzmasdan qisqartiradi."""
-    encoded = text.encode('utf-16-le')
-    if len(encoded) <= max_units * 2:
-        return text
-    return encoded[:(max_units - 1) * 2].decode('utf-16-le', errors='ignore').rstrip() + '…'
-
-
-def display_user_id(user_id):
-    if not user_id:
-        return 'Мавжуд эмас'
-    # Ko'rinmas ajratgich uzun ID ni telefon raqami sifatida tanishdan saqlaydi.
-    digits = str(user_id)
-    return '\u2060'.join(digits[i:i + 4] for i in range(0, len(digits), 4))
-
-
-def format_announcement(text, chat_id, chat_info, sender_info, post_author=None):
-    body = '\n'.join(line.strip() for line in text.splitlines()).strip()
-    body = re.sub(r'\n{3,}', '\n\n', body)
-
-    phone = normalize_profile_phone(sender_info.get('phone')) if sender_info else None
-    if not phone:
-        for match in PHONE_RE.finditer(text):
-            phone = normalize_phone(match.group())
-            if phone:
-                break
-
-    is_group_sender = not (sender_info and sender_info.get('is_user'))
-    user_id = None if is_group_sender else sender_info.get('id')
-    profile_url = None
-    if sender_info:
-        username = sender_info.get('username')
-        fallback_name = 'Гуруҳ/канал' if is_group_sender else 'Фойдаланувчи'
-        if sender_info.get('id') == chat_id:
-            fallback_name = chat_info.get('title') or fallback_name
-        owner_display = escape(shorten(sender_info.get('display_name') or fallback_name, 100))
-        if username:
-            profile_url = f'https://t.me/{username}'
-        elif user_id:
-            profile_url = f'tg://user?id={user_id}'
-    else:
-        owner_display = escape(shorten(post_author or chat_info.get('title') or 'Аноним', 100))
-    if profile_url:
-        owner_display = f'<a href="{escape(profile_url, quote=True)}">{owner_display}</a>'
-    if is_group_sender:
-        owner_display += ' (гуруҳ номидан)'
-
-    lines = [
-        '🚕 <b>ЯНГИ • ЗАКАЗ</b>',
-        '',
-        '📝 <b>Матн:</b>',
-        '<b>' + escape(shorten(body, MAX_BODY_UNITS)) + '</b>',
-        '',
-        '╭─────────────────',
-        f'│ 👤 {owner_display}',
-        '│',
-        '│ 📞 ' + (escape(phone) if phone else 'Беркитилган'),
-        '│',
-        f'│ 🆔 Мижоз ИД: {display_user_id(user_id)}',
-        '╰─────────────────',
-    ]
-    if profile_url:
-        lines.extend(['', f'💬 <a href="{escape(profile_url, quote=True)}">Профилга ўтиш</a>'])
-    return '\n'.join(lines)
-
-
-def prepare_profile_mention(message_text, sender_info, event):
-    """Username yo'q bo'lsa, nik havolasi uchun tayyor InputUser ishlatiladi.
-
-    Oddiy HTML parser ID'ni keshdan topolmasa havolani o'chirishi mumkin.
-    Manba xabari/profilidagi ma'lumotdan foydalanish qo'shimcha RPC talab qilmaydi.
-    """
-    if not sender_info or not sender_info.get('is_user') or sender_info.get('username'):
-        return message_text, {'parse_mode': 'html'}
-    user_id = sender_info['id']
-    input_user = sender_info.get('input_user')
-    if input_user is not None and input_user.user_id != user_id:
-        input_user = None
-    if input_user is None:
-        input_sender = getattr(event, 'input_sender', None)
-        if (isinstance(input_sender, InputPeerUser) and input_sender.user_id == user_id
-                and input_sender.access_hash):
-            input_user = InputUser(input_sender.user_id, input_sender.access_hash)
-        elif isinstance(input_sender, InputPeerUserFromMessage) and input_sender.user_id == user_id:
-            input_user = InputUserFromMessage(input_sender.peer, input_sender.msg_id, input_sender.user_id)
-    if input_user is None:
-        input_chat = getattr(event, 'input_chat', None)
-        if input_chat is not None:
-            input_user = InputUserFromMessage(input_chat, event.id, user_id)
-    if input_user is None:
-        # Sessiyadagi odatiy ID yechimi qoladi; taxminiy access_hash ishlatilmaydi.
-        return message_text, {'parse_mode': 'html'}
-    plain, entities = telegram_html.parse(message_text)
-    profile_url = f'tg://user?id={user_id}'
-    for index, entity in enumerate(entities):
-        if isinstance(entity, MessageEntityTextUrl) and entity.url == profile_url:
-            entities[index] = InputMessageEntityMentionName(entity.offset, entity.length, input_user)
-    return plain, {'parse_mode': None, 'formatting_entities': entities}
-
 
 # =================== HANDLER ===================
 @client.on(events.NewMessage(incoming=True))
 async def handler(event):
     try:
-        # 🔥 ULANGAN SESSIYA A'ZO BO'LGAN BARCHA GURUH VA KANALLAR TEKSHIRILADI
-        # (shaxsiy chatlar bundan mustasno)
         if not (event.is_group or event.is_channel):
             return
 
@@ -712,67 +497,47 @@ async def handler(event):
         if not text or not KEYWORDS_RE.search(text):
             return
 
-        chat_info, sender_info = await asyncio.gather(
-            get_chat_info(event),
-            get_sender_info(event),
+        sender = await event.get_sender()
+
+        username = getattr(sender, 'username', None)
+        owner_display = f"@{username}" if username else "Berkitilgan"
+
+        sender_id = getattr(sender, 'id', None)
+        profile_link = (
+            f"<a href='tg://user?id={sender_id}'>Profilga o‘tish</a>"
+            if sender_id else "Berkitilgan"
         )
 
-        message_text = format_announcement(
-            text, chat_id, chat_info, sender_info,
-            getattr(event.message, 'post_author', None),
-        )
-        message_text, formatting = prepare_profile_mention(message_text, sender_info, event)
+        phone = normalize_phone(sender.phone) if sender.phone else None
+        if not phone:
+            for m in PHONE_RE.finditer(text):
+                phone = normalize_phone(m.group(0))
+                if phone:
+                    break
 
-        await asyncio.gather(*(
-            client.send_message(target_id, message_text, **formatting, link_preview=False)
-            for target_id in TARGET_CHAT_IDS
-        ))
-        print(f"📨 Yuborildi -> {len(TARGET_CHAT_IDS)} ta manzil")
+        phone_display = phone if phone else "Berkitilgan"
+
+        message_text = (
+            f"👤 <b></b> {owner_display}\n"
+            f"________________\n\n"
+            f"{text}\n"
+            f"________________\n\n"
+            f"📞 <b></b> {phone_display}\n"
+            f"👉🏻 <b></b> {profile_link}"
+        )
+
+        for target_id in TARGET_CHAT_IDS:
+            await client.send_message(
+                target_id,
+                message_text,
+                parse_mode='html'
+            )
+            print(f"📨 Yuborildi → {target_id}")
 
     except Exception as e:
         print("❌ Xatolik:", e)
 
-
-# =================== KESHNI ISHGA TUSHIRISHDA TO'LDIRISH ===================
-async def warm_up_cache():
-    """Sessiya a'zo bo'lgan barcha guruh/kanallarni oldindan keshga oladi.
-
-    Shu tufayli birinchi mos xabar kelganda ham guruh nomini/username'ini
-    qayta so'rab o'tirmay, darhol javob beradi - bu tezlikni oshiradi va
-    ayni paytda barcha ulangan guruh/kanallar nazoratda ekanini kafolatlaydi.
-    """
-    count = 0
-    async for dialog in client.iter_dialogs():
-        entity = dialog.entity
-        if isinstance(entity, (Channel, Chat)):
-            CHAT_CACHE[dialog.id] = {
-                'title': getattr(entity, 'title', 'Номаълум гуруҳ'),
-                'username': getattr(entity, 'username', None),
-            }
-            CHAT_CACHE_TIME[dialog.id] = time.time()
-            count += 1
-    return count
-
-
-async def cache_refresher():
-    """Guruh nomi/username o'zgarishi yoki yangi guruhga qo'shilish holatlarini
-    hisobga olish uchun keshni har 15 daqiqada yangilab turadi."""
-    while True:
-        await asyncio.sleep(900)
-        try:
-            count = await warm_up_cache()
-            print(f"🔄 Kesh yangilandi: {count} ta guruh/kanal")
-        except Exception as e:
-            print("⚠️ Kesh yangilashda xatolik:", e)
-
-
 # =================== START ===================
-async def main():
-    await client.start()
-    count = await warm_up_cache()
-    print(f"🚕 Taxi bot ishga tushdi... {count} ta guruh/kanal nazoratga olindi.")
-    asyncio.create_task(cache_refresher())
-    await client.run_until_disconnected()
-
-
-client.loop.run_until_complete(main())
+print("🚕 Taxi bot ishga tushdi...")
+client.start()
+client.run_until_disconnected()
