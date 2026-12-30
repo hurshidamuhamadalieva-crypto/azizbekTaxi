@@ -378,7 +378,7 @@ KEYWORDS_POCHTA = [
     'ҳужжат олиб бориш керак', 'ҳужжат юбориш керак',
 
     # Aralash yozuv
-    'доставкa бор', 'доставкa керак',
+    'доставкa бор', 'доставкa керак', 'Quvadan Toshken Yunusobotga',
 ]
 
 # Ketish va qatnov so'rovlari
